@@ -7,6 +7,7 @@ import { dismissAllTooltips } from '../../lib/tooltipDismiss'
 import Select from '../Select'
 import ButtonTooltip from './buttonTooltip'
 import ParamPopoverChip, { CHIP_BASE_CLASS, CHIP_IDLE_CLASS } from './paramPopoverChip'
+import GifParamInput from './gifParamInput'
 
 const CHIP_CLASS = `${CHIP_BASE_CLASS} ${CHIP_IDLE_CLASS}`
 const CHIP_DISABLED_CLASS = 'h-8 px-3.5 rounded-full bg-black/[0.03] dark:bg-white/[0.04] opacity-50 cursor-not-allowed text-xs text-gray-700 dark:text-gray-200'
@@ -200,6 +201,7 @@ export default function InputParamsPanel({
   // 折叠时也展示弹层内每一项的当前值，不支持的参数不显示
   const moreSummary = [
     params.output_format.toUpperCase(),
+    params.output_format === 'gif' ? `${params.frame_count} 帧 · ${params.frame_duration_ms} 毫秒/帧` : null,
     showTransparentOutputControl
       ? `透明 ${transparentOutputEnabled}`
       : compressionDisabled ? null : `压缩 ${outputCompressionInput || '默认'}`,
@@ -324,19 +326,26 @@ export default function InputParamsPanel({
                   onChange={(val) => {
                     setParams({
                       output_format: val as TaskParams['output_format'],
-                      ...(val === 'png' ? { output_compression: null } : {}),
-                      ...(val === 'jpeg' ? { transparent_output: false } : {}),
+                      ...(val === 'png' || val === 'gif' ? { output_compression: null } : {}),
+                      ...(val === 'jpeg' || val === 'gif' ? { transparent_output: false } : {}),
                     })
                   }}
                   options={[
                     { label: 'PNG', value: 'png' },
                     { label: 'JPEG', value: 'jpeg' },
                     { label: 'WebP', value: 'webp' },
+                    ...(!isFalProvider ? [{ label: 'GIF', value: 'gif' }] : []),
                   ]}
                   className={selectClass}
                 />
               </div>
             </div>
+            {params.output_format === 'gif' && (
+              <>
+                <GifParamInput paramKey="frame_count" value={params.frame_count} onChange={setParams} />
+                <GifParamInput paramKey="frame_duration_ms" value={params.frame_duration_ms} onChange={setParams} />
+              </>
+            )}
             {showTransparentOutputControl && (
               <div
                 className={ROW_CLASS}
@@ -372,7 +381,7 @@ export default function InputParamsPanel({
                 />
               </div>
             )}
-            {!showTransparentOutputControl && (
+            {!showTransparentOutputControl && params.output_format !== 'gif' && (
               <label
                 className={ROW_CLASS}
                 onMouseEnter={compressionHint.show}

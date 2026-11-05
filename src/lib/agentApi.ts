@@ -2,6 +2,7 @@ import { DEFAULT_AGENT_MAX_TOOL_ROUNDS, DEFAULT_STREAM_PARTIAL_IMAGES, type ApiP
 import { buildApiUrl, readClientDevProxyConfig, shouldUseApiProxy } from './devProxy'
 import { appendStreamingFormatHint, createRequestTimeoutError, getApiErrorMessage, getResponsesImageResultBase64, maybeAppendImageToolDroppedHint, maybeAppendStreamingHint, MIME_MAP, normalizeBase64Image, pickActualParams, PROMPT_REWRITE_GUARD_PREFIX } from './imageApiShared'
 import { getImageGenerationModel } from './imageModels'
+import { getGifRequestParams } from './gifParams'
 import { apiFetch } from './platform'
 import { normalizeResponsesOutputItems } from './responsesOutputState'
 import { isEventStreamResponse, readJsonServerSentEvents, throwIfAborted } from './serverSentEvents'
@@ -113,6 +114,7 @@ function createImageTool(params: TaskParams, profile: ApiProfile, maskDataUrl?: 
     type: 'image_generation',
     action: 'auto',
     output_format: params.output_format,
+    ...getGifRequestParams(params),
     moderation: params.moderation,
   }
   const imageModel = getImageGenerationModel(profile)
@@ -124,7 +126,7 @@ function createImageTool(params: TaskParams, profile: ApiProfile, maskDataUrl?: 
 
   tool.quality = params.quality
 
-  if (params.output_format !== 'png' && params.output_compression != null) {
+  if ((params.output_format === 'jpeg' || params.output_format === 'webp') && params.output_compression != null) {
     tool.output_compression = params.output_compression
   }
 
@@ -781,6 +783,7 @@ export async function callBatchImageSingle(opts: {
       type: 'image_generation',
       action: referenceImageDataUrls.length > 0 ? 'auto' : 'generate',
       output_format: params.output_format,
+      ...getGifRequestParams(params),
       moderation: params.moderation,
       quality: params.quality,
     }
@@ -789,7 +792,7 @@ export async function callBatchImageSingle(opts: {
     if (!profile.codexCli) {
       tool.size = params.size
     }
-    if (params.output_format !== 'png' && params.output_compression != null) {
+    if ((params.output_format === 'jpeg' || params.output_format === 'webp') && params.output_compression != null) {
       tool.output_compression = params.output_compression
     }
     if (profile.streamImages) {

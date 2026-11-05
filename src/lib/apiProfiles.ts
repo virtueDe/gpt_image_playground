@@ -55,6 +55,8 @@ const DEFAULT_GENERATE_BODY = {
   size: '$params.size',
   quality: '$params.quality',
   output_format: '$params.output_format',
+  frame_count: '$params.frame_count',
+  frame_duration_ms: '$params.frame_duration_ms',
   moderation: '$params.moderation',
   output_compression: '$params.output_compression',
   n: '$params.n',

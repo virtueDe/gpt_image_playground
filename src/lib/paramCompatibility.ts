@@ -2,6 +2,7 @@ import { DEFAULT_PARAMS, type AppSettings, type TaskParams } from '../types'
 import { getActiveApiProfile, isOpenAICompatibleProvider } from './apiProfiles'
 import { getImageGenerationModel, isGeminiImageProfile, isGptImage25Model } from './imageModels'
 import { normalizeCodexCliImageSize, normalizeImageSize } from './size'
+import { normalizeGifParams } from './gifParams'
 
 export const DEFAULT_FAL_IMAGE_SIZE = '1360x1024'
 export const MAX_FAL_OUTPUT_IMAGES = 4
@@ -20,6 +21,7 @@ export function normalizeParamsForSettings(
   const outputImageLimit = getOutputImageLimitForSettings(settings)
   const nextParams: TaskParams = {
     ...params,
+    ...normalizeGifParams(params),
     size: normalizeImageSize(params.size) || DEFAULT_PARAMS.size,
     n: Math.min(outputImageLimit, Math.max(1, params.n || DEFAULT_PARAMS.n)),
   }
@@ -30,6 +32,7 @@ export function normalizeParamsForSettings(
   }
 
   if (activeProfile.provider === 'fal') {
+    if (nextParams.output_format === 'gif') nextParams.output_format = 'png'
     if (!options.hasInputImages && nextParams.size === 'auto') nextParams.size = DEFAULT_FAL_IMAGE_SIZE
     if (nextParams.quality === 'auto') nextParams.quality = 'high'
     nextParams.moderation = DEFAULT_PARAMS.moderation
@@ -47,7 +50,9 @@ export function normalizeParamsForSettings(
     nextParams.quality = 'high'
   }
 
-  if (nextParams.output_format === 'png') {
+  if (nextParams.output_format === 'gif') nextParams.transparent_output = false
+
+  if (nextParams.output_format === 'png' || nextParams.output_format === 'gif') {
     nextParams.output_compression = DEFAULT_PARAMS.output_compression
   }
 

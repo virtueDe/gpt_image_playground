@@ -28,6 +28,7 @@ import { getImageGenerationModel } from './imageModels'
 import { apiFetch, FetchConnectError } from './platform'
 import { isEventStreamResponse, readJsonServerSentEvents } from './serverSentEvents'
 import { prependCodexCliSizePrompt } from './size'
+import { getGifRequestParams } from './gifParams'
 
 function getStreamPartialImages(profile: ApiProfile): number {
   return profile.streamPartialImages ?? DEFAULT_STREAM_PARTIAL_IMAGES
@@ -139,6 +140,7 @@ function createResponsesImageTool(
     type: 'image_generation',
     action: isEdit ? 'edit' : 'generate',
     output_format: params.output_format,
+    ...getGifRequestParams(params),
     moderation: params.moderation,
   }
   const imageModel = getImageGenerationModel(profile)
@@ -156,7 +158,7 @@ function createResponsesImageTool(
     tool.quality = params.quality
   }
 
-  if (params.output_format !== 'png' && params.output_compression != null) {
+  if ((params.output_format === 'jpeg' || params.output_format === 'webp') && params.output_compression != null) {
     tool.output_compression = params.output_compression
   }
 
@@ -238,17 +240,21 @@ async function parseImagesApiResponse(payload: ImageApiResponse, mime: string, s
   const images: string[] = []
   const rawImageUrls = data.map((item) => item.url).filter(isHttpUrl)
   const revisedPrompts: Array<string | undefined> = []
+  const actualParamsList: Array<Partial<TaskParams> | undefined> = []
   try {
     for (const item of data) {
       const b64 = item.b64_json
+      const itemMime = MIME_MAP[item.output_format ?? payload.output_format ?? ''] ?? mime
       if (b64) {
-        images.push(normalizeBase64Image(b64, mime))
+        images.push(normalizeBase64Image(b64, itemMime))
+        actualParamsList.push(mergeActualParams(pickActualParams(payload), pickActualParams(item)))
         revisedPrompts.push(typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined)
         continue
       }
 
       if (isHttpUrl(item.url) || isDataUrl(item.url)) {
-        images.push(await fetchImageUrlAsDataUrl(item.url, mime, signal))
+        images.push(await fetchImageUrlAsDataUrl(item.url, itemMime, signal))
+        actualParamsList.push(mergeActualParams(pickActualParams(payload), pickActualParams(item)))
         revisedPrompts.push(typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined)
       }
     }
@@ -267,11 +273,12 @@ async function parseImagesApiResponse(payload: ImageApiResponse, mime: string, s
 
   const actualParams = mergeActualParams(
     pickActualParams(payload),
+    actualParamsList[0],
   )
   return {
     images,
     actualParams,
-    actualParamsList: images.map(() => actualParams),
+    actualParamsList,
     revisedPrompts,
     ...(rawImageUrls.length ? { rawImageUrls } : {}),
   }
@@ -285,6 +292,8 @@ function eventToImageResponseItem(event: Record<string, unknown>): ImageResponse
     size: getStringValue(event, 'size'),
     quality: getStringValue(event, 'quality'),
     output_format: getStringValue(event, 'output_format'),
+    frame_count: getNumberValue(event, 'frame_count'),
+    frame_duration_ms: getNumberValue(event, 'frame_duration_ms'),
     output_compression: getNumberValue(event, 'output_compression'),
     moderation: getStringValue(event, 'moderation'),
   }
@@ -511,6 +520,9 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
         formData.append('size', params.size)
       }
       formData.append('output_format', params.output_format)
+      for (const [key, value] of Object.entries(getGifRequestParams(params))) {
+        formData.append(key, String(value))
+      }
       formData.append('moderation', params.moderation)
       if (opts.nativeTransparentBackground) {
         formData.append('background', 'transparent')
@@ -520,7 +532,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
         formData.append('quality', params.quality)
       }
 
-      if (params.output_format !== 'png' && params.output_compression != null) {
+      if ((params.output_format === 'jpeg' || params.output_format === 'webp') && params.output_compression != null) {
         formData.append('output_compression', String(params.output_compression))
       }
       if (params.n > 1) {
@@ -574,6 +586,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
         model: profile.model,
         prompt,
         output_format: params.output_format,
+        ...getGifRequestParams(params),
         moderation: params.moderation,
       }
 
@@ -589,7 +602,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile): P
         body.quality = params.quality
       }
 
-      if (params.output_format !== 'png' && params.output_compression != null) {
+      if ((params.output_format === 'jpeg' || params.output_format === 'webp') && params.output_compression != null) {
         body.output_compression = params.output_compression
       }
       if (params.n > 1) {
@@ -694,6 +707,10 @@ function createCustomProviderContext(opts: CallApiOptions, profile: ApiProfile) 
     : sizePrompt
   const params = {
     ...opts.params,
+    frame_count: undefined,
+    frame_duration_ms: undefined,
+    ...getGifRequestParams(opts.params),
+    ...(opts.params.output_format === 'gif' ? { output_compression: undefined } : {}),
     ...(profile.codexCli ? { size: undefined, quality: undefined } : {}),
     ...(opts.nativeTransparentBackground ? { background: 'transparent' } : {}),
   }

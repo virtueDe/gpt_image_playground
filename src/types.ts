@@ -204,7 +204,9 @@ export interface AppSettings {
 export interface TaskParams {
   size: string
   quality: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-  output_format: 'png' | 'jpeg' | 'webp'
+  output_format: 'png' | 'jpeg' | 'webp' | 'gif'
+  frame_count: number
+  frame_duration_ms: number
   output_compression: number | null
   moderation: 'auto' | 'low'
   n: number
@@ -215,6 +217,8 @@ export const DEFAULT_PARAMS: TaskParams = {
   size: 'auto',
   quality: 'auto',
   output_format: 'png',
+  frame_count: 9,
+  frame_duration_ms: 200,
   output_compression: null,
   moderation: 'auto',
   n: 1,
@@ -424,6 +428,8 @@ export interface ImageResponseItem {
   size?: string
   quality?: string
   output_format?: string
+  frame_count?: number
+  frame_duration_ms?: number
   output_compression?: number
   moderation?: string
 }
@@ -433,6 +439,8 @@ export interface ImageApiResponse {
   size?: string
   quality?: string
   output_format?: string
+  frame_count?: number
+  frame_duration_ms?: number
   output_compression?: number
   moderation?: string
   n?: number
@@ -490,6 +498,8 @@ export interface ResponsesOutputItem {
   size?: string
   quality?: string
   output_format?: string
+  frame_count?: number
+  frame_duration_ms?: number
   output_compression?: number
   moderation?: string
   revised_prompt?: string
@@ -503,6 +513,8 @@ export interface ResponsesApiResponse {
     size?: string
     quality?: string
     output_format?: string
+    frame_count?: number
+    frame_duration_ms?: number
     output_compression?: number
     moderation?: string
     n?: number

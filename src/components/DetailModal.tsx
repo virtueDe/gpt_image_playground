@@ -1013,7 +1013,20 @@ export default function DetailModal() {
                   </div>
                 </div>
               )}
-              {task.params.output_format !== 'png' && (
+              {(task.params.output_format === 'gif' || currentActualParams?.output_format === 'gif') && (
+                <>
+                  {(['frame_count', 'frame_duration_ms'] as const).map((key) => (
+                    <div key={key} className="bg-gray-50 dark:bg-white/[0.03] rounded-lg px-3 py-2 min-w-0 overflow-hidden">
+                      <span className="text-gray-400 dark:text-gray-500">{key === 'frame_count' ? '帧数' : '每帧时长（毫秒）'}</span>
+                      <br />
+                      <div className="mt-0.5 overflow-x-auto hide-scrollbar whitespace-nowrap mask-edge-r pr-2">
+                        <DetailParamValue task={task} paramKey={key} className="font-medium" actualParams={currentActualParams} />
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
+              {(task.params.output_format === 'jpeg' || task.params.output_format === 'webp') && (
                 <div className="bg-gray-50 dark:bg-white/[0.03] rounded-lg px-3 py-2 min-w-0 overflow-hidden">
                   <span className="text-gray-400 dark:text-gray-500">压缩率</span>
                   <br />

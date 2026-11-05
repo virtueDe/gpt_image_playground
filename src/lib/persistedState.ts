@@ -6,6 +6,7 @@ import { cleanStaleAgentInputDrafts, getPersistableAgentInputDrafts, isEmptyAgen
 import { getPersistableAgentConversations, stripPersistedAgentConversations } from './agentResponseState'
 import { stripSub2APIStudioProfileKeys } from './sub2apiStudio'
 import { isHttpUrl } from './imageApiShared'
+import { normalizeGifParams } from './gifParams'
 
 export interface PersistedAppState {
   settings: AppSettings
@@ -82,7 +83,8 @@ function normalizeParams(value: unknown, fallback: TaskParams): TaskParams {
     quality: value.quality === 'auto' || value.quality === 'low' || value.quality === 'medium' || value.quality === 'high' || value.quality === 'xhigh' || value.quality === 'max'
       ? value.quality
       : fallback.quality,
-    output_format: value.output_format === 'png' || value.output_format === 'jpeg' || value.output_format === 'webp' ? value.output_format : fallback.output_format,
+    output_format: value.output_format === 'png' || value.output_format === 'jpeg' || value.output_format === 'webp' || value.output_format === 'gif' ? value.output_format : fallback.output_format,
+    ...normalizeGifParams(value),
     output_compression: value.output_compression === null || (typeof value.output_compression === 'number' && Number.isFinite(value.output_compression))
       ? value.output_compression
       : fallback.output_compression,

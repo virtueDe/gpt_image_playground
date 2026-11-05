@@ -1,11 +1,13 @@
 import type { AppSettings, ResponsesOutputItem, TaskParams } from '../types'
 import { blobToDataUrl } from './dataUrl'
+import { GIF_PARAM_LIMITS } from './gifParams'
 import { apiFetch, isTauri } from './platform'
 
 export const MIME_MAP: Record<string, string> = {
   png: 'image/png',
   jpeg: 'image/jpeg',
   webp: 'image/webp',
+  gif: 'image/gif',
 }
 
 export const MAX_MASK_EDIT_FILE_BYTES = 50 * 1024 * 1024
@@ -52,6 +54,8 @@ export function isDataUrl(value: unknown): value is string {
 }
 
 export function normalizeBase64Image(value: string, fallbackMime: string): string {
+  const base64 = value.startsWith('data:') ? value.slice(value.indexOf(',') + 1) : value
+  if (/^R0lGOD[dl]h/.test(base64)) return `data:image/gif;base64,${base64}`
   return value.startsWith('data:') ? value : `data:${fallbackMime};base64,${value}`
 }
 
@@ -199,7 +203,8 @@ export async function fetchImageUrlAsDataUrl(url: string, fallbackMime: string, 
   }
 
   const blob = await response.blob()
-  return blobToDataUrl(blob, fallbackMime)
+  const imageBlob = blob.type === 'application/octet-stream' ? blob.slice(0, blob.size, fallbackMime) : blob
+  return normalizeBase64Image(await blobToDataUrl(imageBlob, fallbackMime), fallbackMime)
 }
 
 export async function getApiErrorMessage(response: Response): Promise<string> {
@@ -231,8 +236,12 @@ export function pickActualParams(source: unknown): Partial<TaskParams> {
   if (record.quality === 'auto' || record.quality === 'low' || record.quality === 'medium' || record.quality === 'high' || record.quality === 'xhigh' || record.quality === 'max') {
     actualParams.quality = record.quality
   }
-  if (record.output_format === 'png' || record.output_format === 'jpeg' || record.output_format === 'webp') {
+  if (record.output_format === 'png' || record.output_format === 'jpeg' || record.output_format === 'webp' || record.output_format === 'gif') {
     actualParams.output_format = record.output_format
+  }
+  for (const key of ['frame_count', 'frame_duration_ms'] as const) {
+    const value = record[key]
+    if (typeof value === 'number' && Number.isInteger(value) && value >= GIF_PARAM_LIMITS[key].min && value <= GIF_PARAM_LIMITS[key].max) actualParams[key] = value
   }
   if (typeof record.output_compression === 'number') actualParams.output_compression = record.output_compression
   if (record.moderation === 'auto' || record.moderation === 'low') actualParams.moderation = record.moderation

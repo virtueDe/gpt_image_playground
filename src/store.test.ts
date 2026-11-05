@@ -335,6 +335,23 @@ describe('task retry', () => {
     })
   })
 
+  it.each([false, true])('GIF 重试保留帧参数并兼容旧任务：%s', async (legacy) => {
+    const params: Partial<TaskRecord['params']> = { ...DEFAULT_PARAMS, output_format: 'gif', frame_count: 64, frame_duration_ms: 20 }
+    if (legacy) {
+      delete params.frame_count
+      delete params.frame_duration_ms
+    }
+    const source = task({ status: 'error', params: params as TaskRecord['params'] })
+    useStore.setState({ tasks: [source], appMode: 'gallery' })
+    vi.mocked(callImageApi).mockResolvedValue({ images: [] })
+    await retryTask(source)
+    await vi.waitFor(() => expect(callImageApi).toHaveBeenCalledOnce())
+    expect(vi.mocked(callImageApi).mock.calls[0][0].params).toMatchObject({
+      output_format: 'gif', frame_count: legacy ? 9 : 64, frame_duration_ms: legacy ? 200 : 20,
+    })
+    await vi.waitFor(() => expect(useStore.getState().tasks[0].status).not.toBe('running'))
+  })
+
   it('adds a new task created on a favorites page to the active collection', async () => {
     const collection = { id: 'collection-a', name: '收藏夹 A', createdAt: 1, updatedAt: 1 }
     const failed = task({ status: 'error', error: '上次失败' })
@@ -5555,6 +5572,11 @@ describe('reused task API profile', () => {
       showToast: vi.fn(),
       setConfirmDialog: vi.fn(),
     })
+  })
+
+  it('复用 GIF 任务时保留帧数和时长', async () => {
+    await reuseConfig(task({ params: { ...DEFAULT_PARAMS, output_format: 'gif', frame_count: 32, frame_duration_ms: 50 } }))
+    expect(useStore.getState().params).toMatchObject({ output_format: 'gif', frame_count: 32, frame_duration_ms: 50 })
   })
 
   it('resolves a task API profile by stored profile id', () => {
