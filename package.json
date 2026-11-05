@@ -1,7 +1,7 @@
 {
   "name": "gpt-image-playground",
   "private": true,
-  "version": "0.8.3-studio.1",
+  "version": "0.8.4-studio.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
