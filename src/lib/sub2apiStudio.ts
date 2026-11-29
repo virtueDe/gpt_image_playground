@@ -1,6 +1,7 @@
 import type { ApiProfile, AppSettings } from '../types'
 import { DEFAULT_API_TIMEOUT, normalizeSettings } from './apiProfiles'
 import { readRuntimeEnv } from './runtimeEnv'
+import { getStudioVideoModel } from './studioVideoApi'
 
 const STUDIO_PROFILE_PREFIX = 'sub2api-studio-key-'
 const STUDIO_AGENT_PROFILE_PREFIX = 'sub2api-studio-agent-'
@@ -15,6 +16,7 @@ export interface Sub2APIStudioGroup {
   platform: string
   status: string
   allow_image_generation: boolean
+  allow_video_generation?: boolean
 }
 
 export interface Sub2APIStudioKey {
@@ -58,6 +60,14 @@ export function isSub2APIStudioProfile(profile: ApiProfile) {
 export type StudioAgentStatus = 'loading' | 'ready' | 'empty' | 'error'
 
 type StudioAgentSelection = Pick<EligibleSub2APIStudioKey, 'id' | 'name' | 'key' | 'groupName'> & { models: string[] }
+
+export function getStudioAgentProfileId(keyId: number) {
+  return `${STUDIO_AGENT_PROFILE_PREFIX}${keyId}`
+}
+
+function isVideoStudioGroup(group: Sub2APIStudioGroup) {
+  return group.allow_video_generation ?? /视频|可灵|kling|veo|omni|seedance|sendance|sdtj/i.test(`${group.platform} ${group.name}`)
+}
 
 function studioProfileId(keyId: number) {
   return `${STUDIO_PROFILE_PREFIX}${keyId}`
@@ -110,16 +120,16 @@ export function filterEligibleSub2APIKeys(
   groups: Sub2APIStudioGroup[],
   keys: Sub2APIStudioKey[],
   now = new Date(),
-  purpose: 'image' | 'agent' = 'image',
+  purpose: 'image' | 'agent' | 'video' = 'image',
 ): EligibleSub2APIStudioKey[] {
   const availableGroups = new Map(
     groups
-      .filter((group) => (
-        group.status === 'active' &&
-        (purpose === 'agent'
-          ? group.platform === 'openai'
-          : group.allow_image_generation && (group.platform === 'openai' || group.platform === 'grok' || group.platform === 'gemini'))
-      ))
+      .filter((group) => {
+        if (group.status !== 'active') return false
+        if (purpose === 'video') return isVideoStudioGroup(group)
+        if (purpose === 'agent') return group.platform === 'openai' && !isVideoStudioGroup(group)
+        return group.allow_image_generation && ['openai', 'grok', 'gemini'].includes(group.platform)
+      })
       .map((group) => [group.id, group]),
   )
 
@@ -142,6 +152,19 @@ export function filterEligibleSub2APIKeys(
   })
 }
 
+export function createStudioAgentProfile(current: AppSettings, agent: StudioAgentSelection, origin: string): ApiProfile {
+  const id = getStudioAgentProfileId(agent.id)
+  const selected = current.profiles.find((profile) => profile.id === id)?.selectedModel
+  return {
+    ...createStudioProfile(id, `${agent.name} · ${agent.groupName}`, agent.key, origin, 'openai'),
+    provider: 'openai',
+    apiMode: 'responses',
+    model: agent.models.join(', '),
+    selectedModel: selected && agent.models.includes(selected) ? selected : agent.models[0],
+    providerDrafts: undefined,
+  }
+}
+
 export function buildSub2APIStudioSettings(
   current: AppSettings,
   keys: EligibleSub2APIStudioKey[],
@@ -162,15 +185,7 @@ export function buildSub2APIStudioSettings(
   const activeProfileId = studioProfiles.some((profile) => profile.id === current.activeProfileId)
     ? current.activeProfileId
     : studioProfiles[0].id
-  const agentId = agent ? `${STUDIO_AGENT_PROFILE_PREFIX}${agent.id}` : null
-  const textProfile: ApiProfile | undefined = agent && agentId ? {
-    ...createStudioProfile(agentId, `${agent.name} · ${agent.groupName}`, agent.key, origin, 'openai'),
-    provider: 'openai',
-    apiMode: 'responses',
-    model: agent.models.join(', '),
-    selectedModel: current.profiles.find((profile) => profile.id === agentId)?.selectedModel,
-    providerDrafts: undefined,
-  } : undefined
+  const textProfile = agent ? createStudioAgentProfile(current, agent, origin) : undefined
 
   const normalized = normalizeSettings({
     ...current,
@@ -179,7 +194,7 @@ export function buildSub2APIStudioSettings(
     profiles: textProfile ? [...studioProfiles, textProfile] : studioProfiles,
     activeProfileId,
     agentApiConfigMode: 'hybrid',
-    agentTextProfileId: agentId,
+    agentTextProfileId: textProfile?.id ?? null,
     agentImageProfileId: activeProfileId,
   })
 
@@ -254,6 +269,7 @@ export async function loadEligibleSub2APIStudioKeys(signal?: AbortSignal) {
   return {
     imageKeys: filterEligibleSub2APIKeys(groups, keys, now),
     agentKeys: filterEligibleSub2APIKeys(groups, keys, now, 'agent'),
+    videoKeys: filterEligibleSub2APIKeys(groups, keys, now, 'video'),
   }
 }
 
@@ -269,16 +285,23 @@ export async function loadStudioModels(baseUrl: string, key: string, signal: Abo
   return [...new Set(payload.data.flatMap((item) => typeof item?.id === 'string' && item.id.trim() ? [item.id.trim()] : []))]
 }
 
-export async function loadStudioAgentSelection(keys: EligibleSub2APIStudioKey[], origin: string, imageKeys: EligibleSub2APIStudioKey[], signal: AbortSignal) {
+export async function loadStudioAgentModels(origin: string, key: string, signal: AbortSignal) {
+  const models = await loadStudioModels(origin, key, signal)
+  return models.filter((id) => !getStudioVideoModel(id) && !/(?:^|[\/_-])(?:images?|embeddings?|moderation|rerank|audio|tts|whisper|realtime|video|sora|kling|veo|omni-1|sdtj|seedance|dall[._-]?e|transcribe|banana)(?:$|[\/_-])/i.test(id))
+}
+
+export async function loadStudioAgentSelection(keys: EligibleSub2APIStudioKey[], origin: string, imageKeys: EligibleSub2APIStudioKey[], signal: AbortSignal, preferredProfileId?: string | null) {
   const imageGroups = new Set(imageKeys.map((key) => key.groupId))
-  const candidates = [...keys].sort((a, b) => Number(imageGroups.has(a.groupId)) - Number(imageGroups.has(b.groupId)) || a.id - b.id)
+  const candidates = [...keys].sort((a, b) => (
+    Number(getStudioAgentProfileId(b.id) === preferredProfileId) - Number(getStudioAgentProfileId(a.id) === preferredProfileId) ||
+    Number(imageGroups.has(a.groupId)) - Number(imageGroups.has(b.groupId)) || a.id - b.id
+  ))
   let lookupFailed = false
   const checkedGroups = new Set<number>()
   for (const key of candidates) {
     if (checkedGroups.has(key.groupId)) continue
     try {
-      const models = (await loadStudioModels(origin, key.key, AbortSignal.any([signal, AbortSignal.timeout(5_000)])))
-        .filter((id) => !/(?:^|[\/_-])(?:images?|embeddings?|moderation|rerank|audio|tts|whisper|realtime|video|sora|dall[._-]?e|transcribe|banana)(?:$|[\/_-])/i.test(id))
+      const models = await loadStudioAgentModels(origin, key.key, AbortSignal.any([signal, AbortSignal.timeout(5_000)]))
       if (models.length) return { status: 'ready' as const, selection: { ...key, models } }
       checkedGroups.add(key.groupId)
     } catch {

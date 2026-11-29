@@ -512,7 +512,7 @@ async function callModelImagesApi(opts: CallApiOptions, profile: ApiProfile): Pr
     const taskId = getByPath(payload, 'data.0.task_id') ?? (getByPath(payload, 'data.object') === 'generation.task' ? getByPath(payload, 'data.id') : undefined)
     if (typeof taskId === 'string' && taskId.trim()) {
       clearTimeout(timeoutId)
-      opts.onCustomTaskEnqueued?.({ taskId })
+      await opts.onCustomTaskEnqueued?.({ taskId })
       return await pollCustomTaskResult(profile, OPENAI_IMAGE_TASK_PROVIDER.poll!, taskId, family === 'grok' ? 'image/jpeg' : 'image/png', controller.signal)
     }
     return await parseImagesApiResponse(payload, family === 'grok' || body.output_format === 'jpeg' ? 'image/jpeg' : 'image/png', controller.signal)
@@ -782,7 +782,6 @@ function createCustomProviderContext(opts: CallApiOptions, profile: ApiProfile, 
 
   const inputImageUrls = opts.inputImageUrls?.filter(isHttpUrl) ?? []
   const requestParams = { ...params, ...(modelParams ? { ...modelParams, size: modelParams.aspect_ratio } : {}), ...(familyParams ? { quality: familyParams.quality } : {}), ...seedreamParams }
-
   return {
     profile,
     prompt,
@@ -1051,7 +1050,7 @@ async function callCustomHttpImageApi(opts: CallApiOptions, profile: ApiProfile,
       clearTimeout(timeoutId)
       timeoutId = null
     }
-    opts.onCustomTaskEnqueued?.({ taskId })
+    await opts.onCustomTaskEnqueued?.({ taskId })
     return await pollCustomTaskResult(profile, customProvider.poll, taskId, mime, controller.signal)
   } finally {
     opts.signal?.removeEventListener('abort', abortFromCaller)

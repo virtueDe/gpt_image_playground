@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import {
   DEFAULT_AGENT_MAX_TOOL_ROUNDS,
   type AgentApiConfigMode,
@@ -17,6 +18,7 @@ interface SelectOption {
 interface AgentSettingsTabProps {
   draft: AppSettings
   studioStatus?: StudioAgentStatus
+  studioPicker?: ReactNode
   onSyncStudio?: () => void
   agentMaxToolRoundsInput: string
   agentTextProfileOptions: SelectOption[]
@@ -32,6 +34,7 @@ interface AgentSettingsTabProps {
 export default function AgentSettingsTab({
   draft,
   studioStatus,
+  studioPicker,
   onSyncStudio,
   agentMaxToolRoundsInput,
   agentTextProfileOptions,
@@ -47,12 +50,11 @@ export default function AgentSettingsTab({
     <div className="space-y-4">
       {studioStatus ? (
         <div className="space-y-2 text-sm text-gray-600 dark:text-gray-300">
-          {studioStatus === 'ready' && selectedAgentTextProfile && (
-            <p>{selectedAgentTextProfile.name} · {selectedAgentTextProfile.selectedModel || selectedAgentTextProfile.model.split(',')[0]}</p>
-          )}
-          {studioStatus === 'loading' && <p>正在同步主站 Agent 分组…</p>}
-          {studioStatus === 'empty' && <p>请在主站创建绑定有可用对话模型的 OpenAI 分组的 API Key。</p>}
-          {studioStatus === 'error' && <p>主站 Agent 配置加载失败，请重试。</p>}
+          {studioPicker || (studioStatus === 'loading'
+            ? <p>正在同步主站 Agent 分组…</p>
+            : studioStatus === 'error'
+              ? <p>主站 Agent 配置加载失败，请重试。</p>
+              : <p>请在主站创建 API Key，并绑定有可用对话模型的 OpenAI 分组。</p>)}
           <div className="flex gap-4">
             <a href="/keys" target="_blank" rel="noreferrer" className="text-blue-600 dark:text-blue-400">管理主站 API Key</a>
             <button type="button" onClick={onSyncStudio} disabled={studioStatus === 'loading'} className="text-blue-600 disabled:opacity-50 dark:text-blue-400">重新同步</button>

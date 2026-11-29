@@ -28,9 +28,32 @@ function isInstalledPwa() {
   return window.matchMedia('(display-mode: standalone)').matches || nav.standalone === true
 }
 
-export default function Header() {
+export default function Header({ videoActive = false, onVideoChange }: { videoActive?: boolean; onVideoChange?: (active: boolean) => void } = {}) {
   const appMode = useStore((s) => s.appMode)
   const setAppMode = useStore((s) => s.setAppMode)
+  const showVideoTab = SUB2API_STUDIO_MODE && Boolean(onVideoChange)
+  const workspace = videoActive ? 'video' : appMode
+  const workspaceTabs = [
+    { id: 'gallery', title: '画廊' },
+    ...(showVideoTab ? [{ id: 'video', title: '视频' }] as const : []),
+    { id: 'agent', title: 'Agent' },
+  ] as const
+  const renderWorkspaceTabs = () => workspaceTabs.map((tab) => (
+    <button key={tab.id} type="button" aria-pressed={workspace === tab.id}
+      onClick={() => {
+        if (tab.id === 'video') {
+          if (appMode !== 'gallery') setAppMode('gallery')
+          onVideoChange?.(true)
+          return
+        }
+        setAppMode(tab.id)
+        if (useStore.getState().appMode === tab.id) onVideoChange?.(false)
+      }}
+      className={`rounded-lg px-4 py-1.5 text-sm transition-colors ${workspace === tab.id ? 'bg-white dark:bg-white/[0.12] text-gray-900 dark:text-white shadow-sm font-medium' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
+    >
+      {tab.title}
+    </button>
+  ))
   const setShowSettings = useStore((s) => s.setShowSettings)
   const setConfirmDialog = useStore((s) => s.setConfirmDialog)
   const agentMobileHeaderVisible = useStore((s) => s.agentMobileHeaderVisible)
@@ -40,7 +63,7 @@ export default function Header() {
   const activeFavoriteCollectionId = useStore((s) => s.activeFavoriteCollectionId)
   const activeConversation = agentConversations.find((item) => item.id === activeAgentConversationId)
   const favoriteCollectionTitle = useFavoriteCollectionTitle()
-  const showFavoriteCollectionTitle = appMode === 'gallery' && Boolean(activeFavoriteCollectionId)
+  const showFavoriteCollectionTitle = workspace === 'gallery' && Boolean(activeFavoriteCollectionId)
   const latestRelease = useReleaseUpdates((s) => s.releases[0])
   const hasUpdate = useReleaseUpdates((s) => shouldShowUpdate(s.releases[0], __APP_VERSION__, s.ignoredVersion))
   const [showHelp, setShowHelp] = useState(false)
@@ -278,20 +301,7 @@ export default function Header() {
             </div>
           )}
           <div className="hidden sm:flex items-center gap-1 rounded-xl border border-transparent bg-black/[0.04] dark:bg-white/[0.06] p-1 mr-4">
-            <button
-              type="button"
-              onClick={() => setAppMode('gallery')}
-              className={`px-4 py-1.5 rounded-lg text-sm transition-colors ${appMode === 'gallery' ? 'bg-white dark:bg-white/[0.12] text-gray-900 dark:text-white shadow-sm font-medium' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
-            >
-              画廊
-            </button>
-            <button
-              type="button"
-              onClick={() => setAppMode('agent')}
-              className={`px-4 py-1.5 rounded-lg text-sm transition-colors ${appMode === 'agent' ? 'bg-white dark:bg-white/[0.12] text-gray-900 dark:text-white shadow-sm font-medium' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
-            >
-              Agent
-            </button>
+            {renderWorkspaceTabs()}
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {/* 客户端本身就是安装版，不显示 PWA 安装入口 */}
@@ -373,21 +383,8 @@ export default function Header() {
         </div>
         {/* 这一行的高度与 index.css 的 --header-row2-height、下方占位块的第二行一致，改动尺寸时需同步 */}
         <div className={`safe-area-x sm:hidden overflow-hidden transition-all duration-300 ease-in-out ${appMode === 'gallery' && scrollDirection === 'down' ? 'max-h-0 opacity-0 pb-0' : 'max-h-20 opacity-100 pb-2'}`}>
-          <div className="grid grid-cols-2 gap-1 rounded-xl border border-transparent bg-black/[0.04] dark:bg-white/[0.06] p-1 mx-2">
-            <button
-              type="button"
-              onClick={() => setAppMode('gallery')}
-              className={`px-4 py-1.5 rounded-lg text-sm transition-colors ${appMode === 'gallery' ? 'bg-white dark:bg-white/[0.12] text-gray-900 dark:text-white shadow-sm font-medium' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
-            >
-              画廊
-            </button>
-            <button
-              type="button"
-              onClick={() => setAppMode('agent')}
-              className={`px-4 py-1.5 rounded-lg text-sm transition-colors ${appMode === 'agent' ? 'bg-white dark:bg-white/[0.12] text-gray-900 dark:text-white shadow-sm font-medium' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
-            >
-              Agent
-            </button>
+          <div className={`mx-2 grid ${showVideoTab ? 'grid-cols-3' : 'grid-cols-2'} gap-1 rounded-xl border border-transparent bg-black/[0.04] p-1 dark:bg-white/[0.06]`}>
+            {renderWorkspaceTabs()}
           </div>
         </div>
       </header>

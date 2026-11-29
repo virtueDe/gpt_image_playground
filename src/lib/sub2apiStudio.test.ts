@@ -136,6 +136,19 @@ describe('sub2api studio', () => {
     expect(getAgentTextApiProfile(buildSub2APIStudioSettings(DEFAULT_SETTINGS, [], origin))).toBeNull()
   })
 
+  it('视频只使用已创建且有效的视频分组 Key', () => {
+    const videoGroups = [
+      ...groups,
+      { id: 4, name: '【sendance】特价2.0/2.5', platform: 'openai', status: 'active', allow_image_generation: false },
+      { id: 5, name: '自定义组', platform: 'openai', status: 'active', allow_image_generation: false, allow_video_generation: true },
+      { id: 6, name: 'Kling 视频', platform: 'openai', status: 'active', allow_image_generation: false, allow_video_generation: false },
+      { id: 7, name: 'Veo 视频', platform: 'openai', status: 'active', allow_image_generation: false },
+    ]
+    const userKeys = [...keys, ...[4, 5, 6].map((group_id) => ({ ...keys[0], id: 10 + group_id, group_id }))]
+    expect(filterEligibleSub2APIKeys(videoGroups, userKeys, undefined, 'video').map((key) => key.groupId)).toEqual([4, 5])
+    expect(filterEligibleSub2APIKeys(videoGroups, userKeys, undefined, 'agent').map((key) => key.groupId)).not.toContain(4)
+  })
+
   it('解包 Sub2API 标准响应并保留兼容直返数据', () => {
     expect(unwrapSub2APIResponse({ code: 0, message: 'success', data: { total: 1 } })).toEqual({ total: 1 })
     expect(unwrapSub2APIResponse([{ id: 1 }])).toEqual([{ id: 1 }])

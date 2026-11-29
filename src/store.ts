@@ -50,6 +50,7 @@ import {
 } from './lib/db'
 import { callImageApi } from './lib/api'
 import { SUB2API_STUDIO_MODE, type StudioAgentStatus } from './lib/sub2apiStudio'
+import { clearStudioVideoRecoveries } from './lib/studioVideoRecovery'
 import { callAgentConversationTitleApi, callAgentResponsesApi, callBatchImageSingle, parseBatchImageCallArguments, type AgentApiResultImage } from './lib/agentApi'
 import { buildAgentApiInput, buildAgentContinuationInput } from './lib/agentInputBuilder'
 import { collectAgentRoundOutputImageSlots, extractAgentReferenceIds, getAgentCurrentReferenceId, getAgentTaskImageSlots, setAgentRoundOutputTaskIds } from './lib/agentImageReferences'
@@ -1563,6 +1564,14 @@ function scheduleCustomRecovery(taskId: string, delayMs = CUSTOM_RECOVERY_POLL_M
     recoverCustomTask(taskId)
   }, delayMs)
   customRecoveryTimers.set(taskId, timer)
+}
+
+export function resumeStudioImageTasks() {
+  for (const task of useStore.getState().tasks) {
+    if (!isCustomRecoverableTask(task) || taskRequestControllers.has(task.id)) continue
+    clearCustomRecoveryTimer(task.id)
+    scheduleCustomRecovery(task.id, 0)
+  }
 }
 
 async function completeRecoveredFalTask(task: TaskRecord, result: Awaited<ReturnType<typeof getFalQueuedImageResult>>) {
@@ -3202,12 +3211,7 @@ async function executeAgentRound(
             falRecoverable: false,
           })
         },
-        onCustomTaskEnqueued: (request) => {
-          updateTaskInStore(opts.taskId, {
-            customTaskId: request.taskId,
-            customRecoverable: false,
-          })
-        },
+        onCustomTaskEnqueued: (request) => recordQueuedImageTask(opts.taskId, request.taskId),
       }).finally(() => {
         opts.signal.removeEventListener('abort', abortFromRound)
         if (taskRequestControllers.get(opts.taskId) === requestController) taskRequestControllers.delete(opts.taskId)
@@ -3947,10 +3951,7 @@ async function executeTask(taskId: string) {
       onCustomTaskEnqueued: (request) => {
         if (taskExecutions.get(taskId) !== execution) return
         customTaskInfo = request
-        updateTaskInStore(taskId, {
-          customTaskId: request.taskId,
-          customRecoverable: false,
-        })
+        return recordQueuedImageTask(taskId, request.taskId)
       },
       onPartialImage: (partial) => {
         if (taskExecutions.get(taskId) !== execution) return
@@ -4094,6 +4095,18 @@ async function executeTask(taskId: string) {
   }
 }
 
+async function recordQueuedImageTask(taskId: string, remoteId: string) {
+  try {
+    await updateTaskInStore(taskId, { customTaskId: remoteId, customRecoverable: false })
+  } catch (error) {
+    console.warn('保存图片任务编号失败', error)
+    const task = useStore.getState().tasks.find((item) => item.id === taskId)
+    if (task && !isTaskHiddenByPrivacyMode(task)) {
+      useStore.getState().showToast('无法保存图片任务编号，关闭网页后可能无法恢复查询', 'error')
+    }
+  }
+}
+
 export function updateTaskInStore(taskId: string, patch: Partial<TaskRecord>) {
   const { tasks, setTasks, defaultFavoriteCollectionId } = useStore.getState()
   const updated = tasks.map((t) =>
@@ -4102,7 +4115,7 @@ export function updateTaskInStore(taskId: string, patch: Partial<TaskRecord>) {
   const task = updated.find((t) => t.id === taskId)
   setTasks(updated)
   maybeOpenSupportPrompt(tasks, updated, taskId)
-  if (task) putTask(task)
+  if (task) return putTask(task).then(() => undefined)
 }
 
 export function createFavoriteCollection(name: string) {
@@ -4717,6 +4730,7 @@ export async function clearData(options: ClearOptions = { clearConfig: true, cle
   if (useStore.getState().batchProgress) endBatch(activeBatchId)
 
   if (options.clearTasks) {
+    if (SUB2API_STUDIO_MODE) clearStudioVideoRecoveries()
     for (const task of useStore.getState().tasks) {
       stopTaskRequest(task.id)
       clearFalRecoveryTimer(task.id)
@@ -4796,8 +4810,8 @@ async function recoverCustomTask(taskId: string) {
   const profile = getCustomRecoveryProfile(settings, task)
   if (SUB2API_STUDIO_MODE) {
     const state = useStore.getState()
-    if (state.studioAgentStatus === 'loading' || !profile?.apiKey ||
-      (isAgentTask(task) && state.studioAgentStatus === 'ready' && !getAgentImageApiProfile(settings)?.model)) {
+    if (!profile?.apiKey || (isAgentTask(task) && (state.studioAgentStatus === 'loading' ||
+      (state.studioAgentStatus === 'ready' && !getAgentImageApiProfile(settings)?.model)))) {
       scheduleCustomRecovery(taskId)
       return
     }

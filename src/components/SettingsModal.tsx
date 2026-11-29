@@ -81,7 +81,9 @@ import ModelListModal from './settings/ModelListModal'
 import ModelIdInput from './settings/ModelIdInput'
 import AppearanceSettingsTab from './settings/AppearanceSettingsTab'
 import AgentSettingsTab from './settings/AgentSettingsTab'
-import { SUB2API_STUDIO_MODE } from '../lib/sub2apiStudio'
+import { getStudioAgentProfileId, SUB2API_STUDIO_MODE, type EligibleSub2APIStudioKey } from '../lib/sub2apiStudio'
+import type { useStudioVideoConfig } from '../hooks/useStudioVideoConfig'
+import StudioGroupModelPicker from './StudioGroupModelPicker'
 import SkillSettingsSection from './settings/SkillSettingsSection'
 import FontLicensesModal from './settings/FontLicensesModal'
 import CustomProviderModal from './settings/CustomProviderModal'
@@ -171,13 +173,24 @@ function getImportedProfileFromMergedSettings(
 }
 
 
-export default function SettingsModal({ onSyncStudio }: { onSyncStudio?: () => void } = {}) {
+interface SettingsModalProps {
+  onSyncStudio?: () => void
+  studioAgent?: { keys: EligibleSub2APIStudioKey[]; keyId?: number; error: string; disabled: boolean; selectKey: (id: number) => void }
+  studioVideo?: ReturnType<typeof useStudioVideoConfig>
+}
+
+export default function SettingsModal({ onSyncStudio, studioAgent, studioVideo }: SettingsModalProps = {}) {
   const studioAgentStatus = useStore((s) => s.studioAgentStatus)
   const showSettings = useStore((s) => s.showSettings)
   const settingsTabRequest = useStore((s) => s.settingsTabRequest)
   const setShowSettings = useStore((s) => s.setShowSettings)
   const settings = useStore((s) => s.settings)
   const setSettings = useStore((s) => s.setSettings)
+  const studioAgentProfileId = studioAgent?.keyId == null ? undefined : getStudioAgentProfileId(studioAgent.keyId)
+  const studioAgentProfile = studioAgentStatus === 'ready'
+    ? settings.profiles.find((profile) => profile.id === studioAgentProfileId)
+    : undefined
+  const studioAgentModels = studioAgentProfile?.model.split(',').map((model) => model.trim()).filter(Boolean) ?? []
   const dismissPresetProfile = useStore((s) => s.dismissPresetProfile)
   const dismissPresetProvider = useStore((s) => s.dismissPresetProvider)
   const restorePresetProvider = useStore((s) => s.restorePresetProvider)
@@ -1214,6 +1227,16 @@ export default function SettingsModal({ onSyncStudio }: { onSyncStudio?: () => v
               <AgentSettingsTab
                 draft={draft}
                 studioStatus={SUB2API_STUDIO_MODE ? studioAgentStatus : undefined}
+                studioPicker={SUB2API_STUDIO_MODE && studioAgent?.keys.length ? (
+                  <StudioGroupModelPicker label="LLM" {...studioAgent}
+                    model={studioAgentProfile?.selectedModel ?? studioAgentModels[0] ?? ''} models={studioAgentModels}
+                    loading={studioAgentStatus === 'loading'} error={studioAgent.error || (studioAgentStatus === 'error' ? '请重新同步' : '')}
+                    selectModel={(model) => {
+                      const current = useStore.getState().settings
+                      if (current.agentTextProfileId !== studioAgentProfile?.id || !studioAgentModels.includes(model)) return
+                      setSettings({ profiles: current.profiles.map((profile) => profile.id === studioAgentProfile?.id ? { ...profile, selectedModel: model } : profile) })
+                    }} />
+                ) : undefined}
                 onSyncStudio={onSyncStudio}
                 agentMaxToolRoundsInput={agentMaxToolRoundsInput}
                 agentTextProfileOptions={agentTextProfileOptions}
@@ -1228,9 +1251,22 @@ export default function SettingsModal({ onSyncStudio }: { onSyncStudio?: () => v
             )}
 
             {activeTab === 'api' && SUB2API_STUDIO_MODE && (
-              <div className="space-y-3 text-sm text-gray-600 dark:text-gray-300">
-                <p>图片分组和模型与主站同步，可在输入区切换。</p>
-                <a href="/keys" target="_blank" rel="noreferrer" className="text-blue-600 dark:text-blue-400">管理主站 API Key</a>
+              <div className="space-y-4 text-sm text-gray-600 dark:text-gray-300">
+                <p>图片分组和模型在画廊输入区切换。</p>
+                <section className="space-y-3 border-t border-gray-200 pt-4 dark:border-white/[0.08]">
+                  <h3 className="font-medium text-gray-900 dark:text-gray-100">视频 API 配置</h3>
+                  {studioVideo?.keys.length ? (
+                    <StudioGroupModelPicker label="视频" {...studioVideo} />
+                  ) : studioVideo?.loading ? (
+                    <p className="text-xs text-gray-500">正在同步视频分组…</p>
+                  ) : (
+                    <p>请在主站创建 API Key，并绑定已开通的 Kling、Google Veo 或 Seedance 视频分组。</p>
+                  )}
+                  <div className="flex flex-wrap gap-4">
+                    <a href="/keys" target="_blank" rel="noreferrer" className="text-blue-600 dark:text-blue-400">管理主站 API Key</a>
+                    <button type="button" onClick={onSyncStudio} className="text-blue-600 dark:text-blue-400">重新同步</button>
+                  </div>
+                </section>
               </div>
             )}
 

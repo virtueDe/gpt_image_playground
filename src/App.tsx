@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import type { SkillInfo } from './types'
-import { initStore, useStore } from './store'
+import { initStore, resumeStudioImageTasks, useStore } from './store'
 import { clearUrlSettingParams, hasUrlSettingParams } from './lib/urlSettings'
 import { createDefaultOpenAIProfile, hasDefaultPresetConfig, isAgentTextApiProfile, normalizeSettings } from './lib/apiProfiles'
 import { getCustomProviderConfigUrl, hasEmbeddedDefaultConfig, loadCustomProviderSettingsFromUrl, loadEmbeddedDefaultConfig } from './lib/customProviderConfigUrl'
@@ -15,6 +15,7 @@ import { promptImportLink, useImportLinks } from './hooks/useImportLinks'
 import { useAutoUpdateCheck } from './hooks/useReleaseUpdates'
 import { useSaveLocationPrompt } from './hooks/useSaveLocationPrompt'
 import { usePrivacyModeShortcut } from './hooks/usePrivacyMode'
+import { useStudioVideoConfig } from './hooks/useStudioVideoConfig'
 import Header from './components/Header'
 import SearchBar from './components/SearchBar'
 import TaskGrid from './components/TaskGrid'
@@ -35,6 +36,7 @@ import ImageContextMenu from './components/ImageContextMenu'
 import SupportPromptModal from './components/SupportPromptModal'
 import AnnouncementModal from './components/AnnouncementModal'
 import StudioAccessPanel, { type StudioAccessStatus } from './components/StudioAccessPanel'
+import StudioVideoWorkspace from './components/StudioVideoWorkspace'
 import { preloadMarkdownRenderer } from './components/MarkdownRenderer'
 import { SKILL_LABEL } from './components/settings/SkillSettingsSection'
 import { FavoriteCollectionPickerModal, FavoriteCollectionsView, ManageCollectionsModal } from './components/FavoriteCollections'
@@ -46,7 +48,7 @@ import { isTauri, TITLEBAR_HEIGHT } from './lib/platform'
 import { setSaveToDefaultDir } from './lib/saveFile'
 import { setTauriLogEnabled } from './lib/tauriLog'
 import { getTauriStorageLoadError } from './lib/tauriStorage'
-import { buildSub2APIStudioSettings, loadEligibleSub2APIStudioKeys, loadStudioAgentSelection, SUB2API_STUDIO_MODE, Sub2APIStudioAuthError } from './lib/sub2apiStudio'
+import { buildSub2APIStudioSettings, createStudioAgentProfile, getStudioAgentProfileId, loadEligibleSub2APIStudioKeys, loadStudioAgentModels, loadStudioAgentSelection, SUB2API_STUDIO_MODE, Sub2APIStudioAuthError, type EligibleSub2APIStudioKey } from './lib/sub2apiStudio'
 
 let defaultConfigImportStarted = false
 
@@ -58,11 +60,20 @@ export default function App() {
   const saveLocationMode = useStore((s) => s.settings.saveLocationMode)
   const autoCheckUpdate = useStore((s) => s.settings.autoCheckUpdate)
   const privacyModeEpoch = useStore((s) => s.privacyModeEpoch)
+  const privacyStartedAt = useStore((s) => s.privacyMode?.startedAt)
   const settingsModalEpoch = useStore((s) => s.settingsModalEpoch)
   const [startupImportDone, setStartupImportDone] = useState(false)
   const [studioStatus, setStudioStatus] = useState<StudioAccessStatus>('loading')
   const [studioError, setStudioError] = useState('')
+  const [videoActive, setVideoActive] = useState(false)
+  const [videoKeys, setVideoKeys] = useState<EligibleSub2APIStudioKey[]>([])
+  const [agentKeys, setAgentKeys] = useState<EligibleSub2APIStudioKey[]>([])
+  const [agentKeyId, setAgentKeyId] = useState<number>()
+  const [agentModelsError, setAgentModelsError] = useState('')
   const studioSync = useRef<AbortController | null>(null)
+  const agentLookup = useRef<AbortController | null>(null)
+  const studioSignedIn = studioStatus === 'ready' || studioStatus === 'empty'
+  const videoConfig = useStudioVideoConfig(videoKeys, studioSignedIn)
   useDockerApiUrlMigrationNotice()
   useAppFonts()
   useColorMode()
@@ -76,46 +87,90 @@ export default function App() {
 
   const syncStudioSettings = useCallback(async () => {
     studioSync.current?.abort()
+    agentLookup.current?.abort()
     const controller = new AbortController()
     studioSync.current = controller
     const { signal } = controller
     setStudioStatus('loading')
     setStudioError('')
+    setAgentModelsError('')
     useStore.setState({ studioAgentStatus: 'loading' })
     const origin = window.location.origin
 
     try {
-      const { imageKeys, agentKeys } = await loadEligibleSub2APIStudioKeys(AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
+      const { imageKeys, agentKeys, videoKeys } = await loadEligibleSub2APIStudioKeys(AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
       signal.throwIfAborted()
       const state = useStore.getState()
-      state.setSettings(buildSub2APIStudioSettings(state.settings, imageKeys, origin))
+      const previousSettings = state.settings
+      const previousProfiles = previousSettings.profiles.flatMap((profile) => {
+        const key = agentKeys.find((key) => getStudioAgentProfileId(key.id) === profile.id)
+        return key ? [{ ...profile, apiKey: key.key, baseUrl: `${origin}/v1`, name: `${key.name} · ${key.groupName}` }] : []
+      })
+      setAgentKeys(agentKeys)
+      setVideoKeys(videoKeys)
+      const settings = buildSub2APIStudioSettings(previousSettings, imageKeys, origin)
+      state.setSettings({
+        ...settings,
+        profiles: [...settings.profiles, ...previousProfiles],
+        agentTextProfileId: previousSettings.agentTextProfileId,
+      })
       setStudioStatus(imageKeys.length ? 'ready' : 'empty')
-      if (!imageKeys.length) {
-        state.setAppMode('gallery')
-        useStore.setState({ studioAgentStatus: 'empty' })
-        return
-      }
+      resumeStudioImageTasks()
 
-      const agent = await loadStudioAgentSelection(agentKeys, origin, imageKeys, signal)
+      const agent = await loadStudioAgentSelection(agentKeys, origin, imageKeys, signal, previousSettings.agentTextProfileId)
       signal.throwIfAborted()
+      const latest = useStore.getState()
+      setAgentKeyId(agent.selection?.id ?? agentKeys[0]?.id)
       if (agent.status === 'ready' && agent.selection) {
-        const latest = useStore.getState()
-        const next = buildSub2APIStudioSettings(latest.settings, imageKeys, origin, agent.selection)
+        const profile = createStudioAgentProfile(previousSettings, agent.selection, origin)
         latest.setSettings({
-          agentTextProfileId: next.agentTextProfileId,
-          profiles: [...latest.settings.profiles, ...next.profiles.filter((profile) => profile.id === next.agentTextProfileId)],
+          agentTextProfileId: profile.id,
+          profiles: [...latest.settings.profiles.filter((item) => item.id !== profile.id), profile],
         })
-      } else if (useStore.getState().appMode === 'agent') {
-        useStore.getState().setAppMode('gallery')
       }
+      if ((!imageKeys.length || agent.status !== 'ready') && latest.appMode === 'agent') latest.setAppMode('gallery')
       useStore.setState({ studioAgentStatus: agent.status })
+      resumeStudioImageTasks()
     } catch (error) {
       if (signal.aborted) return
+      setAgentKeys([])
+      setVideoKeys([])
       useStore.setState({ studioAgentStatus: 'error' })
       setStudioStatus(error instanceof Sub2APIStudioAuthError ? 'auth' : 'error')
       setStudioError(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (studioSync.current === controller) studioSync.current = null
     }
   }, [])
+
+  const selectStudioAgentKey = async (keyId: number) => {
+    const key = agentKeys.find((item) => item.id === keyId)
+    if (studioSync.current || !key || keyId === agentKeyId) return
+    agentLookup.current?.abort()
+    const controller = new AbortController()
+    agentLookup.current = controller
+    const { signal } = controller
+    setAgentKeyId(keyId)
+    setAgentModelsError('')
+    useStore.setState({ studioAgentStatus: 'loading' })
+    try {
+      const origin = window.location.origin
+      const models = await loadStudioAgentModels(origin, key.key, AbortSignal.any([signal, AbortSignal.timeout(10_000)]))
+      if (signal.aborted) return
+      if (!models.length) {
+        useStore.setState({ studioAgentStatus: 'empty' })
+        return
+      }
+      const state = useStore.getState()
+      const profile = createStudioAgentProfile(state.settings, { ...key, models }, origin)
+      state.setSettings({ agentTextProfileId: profile.id, profiles: [...state.settings.profiles.filter((item) => item.id !== profile.id), profile] })
+      useStore.setState({ studioAgentStatus: 'ready' })
+    } catch (error) {
+      if (signal.aborted) return
+      setAgentModelsError(error instanceof Error ? error.message : String(error))
+      useStore.setState({ studioAgentStatus: 'error' })
+    }
+  }
 
   useEffect(() => {
     if (isTauri) return installCliBridge()
@@ -308,8 +363,8 @@ export default function App() {
   return (
     <>
       <div data-page-scroll>
-        <Header />
-        {SUB2API_STUDIO_MODE && studioStatus !== 'ready' ? (
+        <Header videoActive={videoActive} onVideoChange={setVideoActive} />
+        {SUB2API_STUDIO_MODE && studioSignedIn && videoActive ? null : SUB2API_STUDIO_MODE && studioStatus !== 'ready' ? (
           <StudioAccessPanel status={studioStatus} error={studioError} onRetry={syncStudioSettings} />
         ) : appMode === 'agent' ? (
           <AgentWorkspace />
@@ -321,11 +376,14 @@ export default function App() {
             </div>
           </main>
         )}
+        {SUB2API_STUDIO_MODE && <StudioVideoWorkspace active={videoActive && studioSignedIn} ready={studioSignedIn}
+          privacyStartedAt={privacyStartedAt} composerEpoch={privacyModeEpoch} config={videoConfig} onSync={syncStudioSettings} />}
       </div>
-      {(!SUB2API_STUDIO_MODE || studioStatus === 'ready') && <InputBar key={`input-${privacyModeEpoch}`} />}
+      {(!SUB2API_STUDIO_MODE || (studioStatus === 'ready' && !videoActive)) && <InputBar key={`input-${privacyModeEpoch}`} />}
       <DetailModal key={`detail-${privacyModeEpoch}`} />
       <Lightbox key={`lightbox-${privacyModeEpoch}`} />
-      <SettingsModal key={`settings-${settingsModalEpoch}`} onSyncStudio={syncStudioSettings} />
+      <SettingsModal key={`settings-${settingsModalEpoch}`} onSyncStudio={syncStudioSettings}
+        studioAgent={{ keys: agentKeys, keyId: agentKeyId, error: agentModelsError, disabled: studioSync.current !== null, selectKey: selectStudioAgentKey }} studioVideo={videoConfig} />
       <UpdateModal />
       <DataProgressDialog />
       <ConfirmDialog />

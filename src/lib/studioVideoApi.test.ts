@@ -1,0 +1,63 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { buildStudioVideoRequest, createStudioVideo, loadStudioVideoContent, queryStudioVideo } from './studioVideoApi'
+
+const first = new File(['first'], 'first.png', { type: 'image/png' })
+const last = new File(['last'], 'last.webp', { type: 'image/webp' })
+const input = { model: 'kling-v4.0', prompt: '镜头推进', seconds: 5, ratio: '16:9', resolution: '720p', audio: true, first, last }
+const signal = new AbortController().signal
+
+afterEach(() => vi.restoreAllMocks())
+
+describe('Studio video', () => {
+  it('按各供应商协议编码首尾帧、时长和画幅', async () => {
+    const kling = await buildStudioVideoRequest(input)
+    expect(JSON.parse(String(kling))).toEqual({
+      model: 'kling-v4.0', prompt: '镜头推进', seconds: '5', size: '1280x720', audio: true,
+      input_reference: 'data:image/png;base64,Zmlyc3Q=', last_frame_image: 'data:image/webp;base64,bGFzdA==',
+    })
+    const veo = await buildStudioVideoRequest({ ...input, model: 'veo-3.1-fast', seconds: 8, ratio: '9:16', resolution: '1080p' })
+    expect(JSON.parse(String(veo))).toEqual({
+      model: 'veo-3.1-fast', prompt: '镜头推进', duration: 8, aspect_ratio: '9:16', resolution: '1080p',
+      reference_images: [{ url: 'data:image/png;base64,Zmlyc3Q=', role: 'first_frame' }, { url: 'data:image/webp;base64,bGFzdA==', role: 'last_frame' }],
+    })
+    const seedance = await buildStudioVideoRequest({ ...input, model: 'sdtj-2.0-720p', ratio: 'adaptive' })
+    expect(seedance).toBeInstanceOf(FormData)
+    expect(Object.fromEntries((seedance as FormData).entries())).toEqual({
+      model: 'sdtj-2.0-720p', prompt: '镜头推进', duration: '5', ratio: 'adaptive', resolution: '720p', generate_audio: 'true', first_image: first, last_image: last,
+    })
+  })
+
+  it('使用 Seedance 公共模型名和独立的分辨率字段', async () => {
+    const textOnly = await buildStudioVideoRequest({ ...input, model: 'seedance2.5', resolution: '2160p', first: undefined, last: undefined })
+    expect(JSON.parse(String(textOnly))).toEqual({
+      model: 'seedance2.5', prompt: '镜头推进', duration: 5, ratio: '16:9', resolution: '2160p', generate_audio: true,
+    })
+    const frames = await buildStudioVideoRequest({ ...input, model: 'seedance2.0', resolution: '480p' })
+    expect(Object.fromEntries((frames as FormData).entries())).toMatchObject({
+      model: 'seedance2.0', resolution: '480p', first_image: first, last_image: last,
+    })
+  })
+
+  it('按模型拒绝不受支持的时长和尾帧', async () => {
+    await expect(buildStudioVideoRequest({ ...input, model: 'veo-3.1-fast' })).rejects.toThrow('时长')
+    await expect(buildStudioVideoRequest({ ...input, first: undefined })).rejects.toThrow('尾帧')
+    await expect(buildStudioVideoRequest({ ...input, model: 'kling-v2.1', first: undefined, last: undefined })).rejects.toThrow('首帧')
+    await expect(buildStudioVideoRequest({ ...input, model: 'omni-1.2-flash', seconds: 15, last: undefined })).rejects.toThrow('竖屏')
+  })
+
+  it('用 409 返回的任务 ID 继续查询原任务并读取成片', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ error: { code: 'submission_unconfirmed' }, data: { task_id: 'video_abc' } }, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ status: 'completed', progress: 100, url: '/v1/videos/video_abc/content' }))
+      .mockResolvedValueOnce(new Response('video bytes', { headers: { 'Content-Type': 'video/mp4' } }))
+    const key = 'test-key'
+    const id = await createStudioVideo(key, { ...input, model: 'sdtj-2.0-720p' }, signal)
+    expect(id).toBe('video_abc')
+    expect(await queryStudioVideo(key, id, signal)).toMatchObject({ status: 'completed', progress: 100, directUrl: undefined })
+    expect((await loadStudioVideoContent(key, id, signal)).type).toBe('video/mp4')
+    expect(fetchMock.mock.calls.map(([path, options]) => [path, new Headers(options?.headers).get('Authorization')])).toEqual([
+      ['/v1/videos', 'Bearer test-key'], ['/v1/videos/video_abc', 'Bearer test-key'], ['/v1/videos/video_abc/content', 'Bearer test-key'],
+    ])
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).has('Content-Type')).toBe(false)
+  })
+})
