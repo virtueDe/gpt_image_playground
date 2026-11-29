@@ -36,7 +36,9 @@ export async function callGeminiImageApi(opts: CallApiOptions, profile: ApiProfi
 
   const imageConfig: { aspectRatio?: string; imageSize?: string } = {}
   const size = opts.params.size.match(/^(\d+)x(\d+)$/)
-  if (size && Number(size[1]) > 0 && Number(size[2]) > 0) {
+  if (opts.params.aspect_ratio && opts.params.aspect_ratio !== 'auto') {
+    imageConfig.aspectRatio = opts.params.aspect_ratio
+  } else if (size && Number(size[1]) > 0 && Number(size[2]) > 0) {
     const ratio = Number(size[1]) / Number(size[2])
     const ratios = ['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']
     imageConfig.aspectRatio = ratios.reduce((best, item) => {
@@ -46,8 +48,10 @@ export async function callGeminiImageApi(opts: CallApiOptions, profile: ApiProfi
     })
   }
   // Flash 2.5 只支持固定分辨率；auto 交由模型选择默认输出尺寸。
-  if (!model.toLowerCase().includes('gemini-2.5-flash-image') && opts.params.quality !== 'auto') {
-    imageConfig.imageSize = opts.params.quality === 'low' ? '1K' : opts.params.quality === 'medium' ? '2K' : '4K'
+  if (!model.toLowerCase().includes('gemini-2.5-flash-image')) {
+    const imageSize = opts.params.resolution ?? (opts.params.quality === 'auto' ? undefined
+      : opts.params.quality === 'low' ? '1K' : opts.params.quality === 'medium' ? '2K' : '4K')
+    if (imageSize) imageConfig.imageSize = imageSize
   }
   const body = JSON.stringify({
     contents: [{ role: 'user', parts }],
@@ -70,7 +74,7 @@ export async function callGeminiImageApi(opts: CallApiOptions, profile: ApiProfi
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': profile.apiKey },
         body,
-        signal: controller.signal,
+        signal: opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal,
       })
       if (!response.ok) throw new Error(await getApiErrorMessage(response))
       const payload = await response.json() as GeminiResponse

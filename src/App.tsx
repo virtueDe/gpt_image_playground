@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
+import type { SkillInfo } from './types'
 import { initStore, useStore } from './store'
 import { clearUrlSettingParams, hasUrlSettingParams } from './lib/urlSettings'
 import { createDefaultOpenAIProfile, hasDefaultPresetConfig, isAgentTextApiProfile, normalizeSettings } from './lib/apiProfiles'
@@ -31,22 +34,19 @@ import TitleBar from './components/TitleBar'
 import ImageContextMenu from './components/ImageContextMenu'
 import SupportPromptModal from './components/SupportPromptModal'
 import AnnouncementModal from './components/AnnouncementModal'
+import StudioAccessPanel, { type StudioAccessStatus } from './components/StudioAccessPanel'
+import { preloadMarkdownRenderer } from './components/MarkdownRenderer'
+import { SKILL_LABEL } from './components/settings/SkillSettingsSection'
 import { FavoriteCollectionPickerModal, FavoriteCollectionsView, ManageCollectionsModal } from './components/FavoriteCollections'
 import { showStartupNotices, type NoticeSection } from './components/startupNotice'
 import { useGlobalClickSuppression } from './lib/clickSuppression'
-import {
-  buildSub2APIStudioSettings,
-  loadEligibleSub2APIStudioKeys,
-  SUB2API_STUDIO_MODE,
-  Sub2APIStudioAuthError,
-} from './lib/sub2apiStudio'
-import StudioAccessPanel, { type StudioAccessStatus } from './components/StudioAccessPanel'
 import { takeDataDirNotice } from './lib/dbTauri'
 import { installCliBridge } from './lib/cliBridge'
 import { isTauri, TITLEBAR_HEIGHT } from './lib/platform'
 import { setSaveToDefaultDir } from './lib/saveFile'
 import { setTauriLogEnabled } from './lib/tauriLog'
 import { getTauriStorageLoadError } from './lib/tauriStorage'
+import { buildSub2APIStudioSettings, loadEligibleSub2APIStudioKeys, loadStudioAgentSelection, SUB2API_STUDIO_MODE, Sub2APIStudioAuthError } from './lib/sub2apiStudio'
 
 let defaultConfigImportStarted = false
 
@@ -54,14 +54,15 @@ export default function App() {
   const appMode = useStore((s) => s.appMode)
   const filterFavorite = useStore((s) => s.filterFavorite)
   const activeFavoriteCollectionId = useStore((s) => s.activeFavoriteCollectionId)
-  const [studioStatus, setStudioStatus] = useState<StudioAccessStatus>('loading')
-  const [studioError, setStudioError] = useState('')
   const writeLogFile = useStore((s) => s.settings.writeLogFile)
   const saveLocationMode = useStore((s) => s.settings.saveLocationMode)
   const autoCheckUpdate = useStore((s) => s.settings.autoCheckUpdate)
   const privacyModeEpoch = useStore((s) => s.privacyModeEpoch)
   const settingsModalEpoch = useStore((s) => s.settingsModalEpoch)
   const [startupImportDone, setStartupImportDone] = useState(false)
+  const [studioStatus, setStudioStatus] = useState<StudioAccessStatus>('loading')
+  const [studioError, setStudioError] = useState('')
+  const studioSync = useRef<AbortController | null>(null)
   useDockerApiUrlMigrationNotice()
   useAppFonts()
   useColorMode()
@@ -73,8 +74,85 @@ export default function App() {
   // 运行中的链接导入要等启动时的预置配置写入完，否则会被启动流程覆盖
   useImportLinks(!SUB2API_STUDIO_MODE && startupImportDone)
 
+  const syncStudioSettings = useCallback(async () => {
+    studioSync.current?.abort()
+    const controller = new AbortController()
+    studioSync.current = controller
+    const { signal } = controller
+    setStudioStatus('loading')
+    setStudioError('')
+    useStore.setState({ studioAgentStatus: 'loading' })
+    const origin = window.location.origin
+
+    try {
+      const { imageKeys, agentKeys } = await loadEligibleSub2APIStudioKeys(AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
+      signal.throwIfAborted()
+      const state = useStore.getState()
+      state.setSettings(buildSub2APIStudioSettings(state.settings, imageKeys, origin))
+      setStudioStatus(imageKeys.length ? 'ready' : 'empty')
+      if (!imageKeys.length) {
+        state.setAppMode('gallery')
+        useStore.setState({ studioAgentStatus: 'empty' })
+        return
+      }
+
+      const agent = await loadStudioAgentSelection(agentKeys, origin, imageKeys, signal)
+      signal.throwIfAborted()
+      if (agent.status === 'ready' && agent.selection) {
+        const latest = useStore.getState()
+        const next = buildSub2APIStudioSettings(latest.settings, imageKeys, origin, agent.selection)
+        latest.setSettings({
+          agentTextProfileId: next.agentTextProfileId,
+          profiles: [...latest.settings.profiles, ...next.profiles.filter((profile) => profile.id === next.agentTextProfileId)],
+        })
+      } else if (useStore.getState().appMode === 'agent') {
+        useStore.getState().setAppMode('gallery')
+      }
+      useStore.setState({ studioAgentStatus: agent.status })
+    } catch (error) {
+      if (signal.aborted) return
+      useStore.setState({ studioAgentStatus: 'error' })
+      setStudioStatus(error instanceof Sub2APIStudioAuthError ? 'auth' : 'error')
+      setStudioError(error instanceof Error ? error.message : String(error))
+    }
+  }, [])
+
   useEffect(() => {
     if (isTauri) return installCliBridge()
+  }, [])
+
+  useEffect(() => {
+    if (!isTauri) return
+    // 安装的 Skill 是复制过去的，不会随客户端升级；启动时把内容已过时的更新为当前版本，未安装的不处理
+    void invoke<SkillInfo>('skill_info')
+      .then(async (info) => {
+        const outdated = info.skills.filter((s) => s.state === 'outdated')
+        if (!outdated.length) return
+        // 各处分别更新，一处失败不影响另一处；失败时原有的 Skill 保持不变
+        const failed: string[] = []
+        for (const s of outdated) {
+          try {
+            await invoke('skill_install', { target: s.id })
+          } catch (err) {
+            console.warn(`自动更新 ${SKILL_LABEL[s.id]} 的 Skill 失败：`, err)
+            failed.push(SKILL_LABEL[s.id])
+          }
+        }
+        useStore.getState().showToast(
+          failed.length ? `Skill 自动更新失败（${failed.join('、')}），可在「设置 → Skill」中手动更新` : 'Skill 已更新到当前版本',
+          failed.length ? 'error' : 'success',
+        )
+      })
+      .catch((err) => console.warn('读取 Skill 的安装状态失败：', err))
+  }, [])
+
+  useEffect(() => {
+    if (!('requestIdleCallback' in window)) {
+      const timer = setTimeout(preloadMarkdownRenderer, 1_000)
+      return () => clearTimeout(timer)
+    }
+    const id = window.requestIdleCallback(preloadMarkdownRenderer, { timeout: 3_000 })
+    return () => window.cancelIdleCallback(id)
   }, [])
 
   useEffect(() => {
@@ -125,27 +203,6 @@ export default function App() {
     setSaveToDefaultDir(isTauri && saveLocationMode === 'default')
   }, [saveLocationMode])
 
-  const syncStudioSettings = useCallback(async () => {
-    setStudioStatus('loading')
-    setStudioError('')
-    try {
-      const keys = await loadEligibleSub2APIStudioKeys()
-      const state = useStore.getState()
-      state.setSettings(buildSub2APIStudioSettings(state.settings, keys, window.location.origin))
-      useStore.setState({ appMode: 'gallery' })
-      setStudioStatus(keys.length ? 'ready' : 'empty')
-    } catch (error) {
-      if (error instanceof Sub2APIStudioAuthError) {
-        setStudioStatus('auth')
-        setStudioError(error.message)
-        return
-      }
-      console.error('Failed to load Sub2API Studio settings:', error)
-      setStudioStatus('error')
-      setStudioError(error instanceof Error ? error.message : String(error))
-    }
-  }, [])
-
   useEffect(() => {
     if (defaultConfigImportStarted) return
     defaultConfigImportStarted = true
@@ -172,7 +229,6 @@ export default function App() {
           await syncStudioSettings()
           return
         }
-
         const importedSettings = embeddedDefaultConfig || customProviderConfigUrl
           ? await loadDefaultConfig()
           : hasDefaultPresetConfig()
@@ -221,7 +277,7 @@ export default function App() {
       })
       .catch((error) => {
         if (SUB2API_STUDIO_MODE) {
-          console.error('Failed to initialize Sub2API Studio:', error)
+          useStore.setState({ studioAgentStatus: 'error' })
           setStudioStatus('error')
           setStudioError(error instanceof Error ? error.message : String(error))
           return
@@ -266,28 +322,26 @@ export default function App() {
           </main>
         )}
       </div>
-      {(!SUB2API_STUDIO_MODE || studioStatus === 'ready') && (
-        <>
-          <InputBar key={`input-${privacyModeEpoch}`} />
-          <DetailModal key={`detail-${privacyModeEpoch}`} />
-          <Lightbox key={`lightbox-${privacyModeEpoch}`} />
-          <SettingsModal key={`settings-${settingsModalEpoch}`} />
-          <UpdateModal />
-          <DataProgressDialog />
-          <ConfirmDialog />
-          <SupportPromptModal />
-          {/* 等启动时的任务加载和预置配置导入完成，再按图片数量等条件筛选公告 */}
-          <AnnouncementModal ready={startupImportDone} />
-          <FavoriteCollectionPickerModal />
-          <ManageCollectionsModal />
-          <Toast />
-          <DbBlockedNotice />
-          <MaskEditorModal key={`mask-${privacyModeEpoch}`} />
-          <SketchBoardModal key={`sketch-${privacyModeEpoch}`} />
-          <ImageContextMenu key={`menu-${privacyModeEpoch}`} />
-        </>
-      )}
-      {TITLEBAR_HEIGHT > 0 && <TitleBar />}
+      {(!SUB2API_STUDIO_MODE || studioStatus === 'ready') && <InputBar key={`input-${privacyModeEpoch}`} />}
+      <DetailModal key={`detail-${privacyModeEpoch}`} />
+      <Lightbox key={`lightbox-${privacyModeEpoch}`} />
+      <SettingsModal key={`settings-${settingsModalEpoch}`} onSyncStudio={syncStudioSettings} />
+      <UpdateModal />
+      <DataProgressDialog />
+      <ConfirmDialog />
+      <SupportPromptModal />
+      {/* 等启动时的任务加载和预置配置导入完成，再按图片数量等条件筛选公告 */}
+      <AnnouncementModal ready={startupImportDone} />
+      <FavoriteCollectionPickerModal />
+      <ManageCollectionsModal />
+      <MaskEditorModal key={`mask-${privacyModeEpoch}`} />
+      <SketchBoardModal key={`sketch-${privacyModeEpoch}`} />
+      <ImageContextMenu key={`menu-${privacyModeEpoch}`} />
+      {createPortal(<>
+        <Toast />
+        <DbBlockedNotice />
+        {TITLEBAR_HEIGHT > 0 && <TitleBar />}
+      </>, document.body)}
     </>
   )
 }

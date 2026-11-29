@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest'
-import { DEFAULT_SETTINGS } from './apiProfiles'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, getAgentImageApiProfile, getAgentTextApiProfile, normalizeSettings } from './apiProfiles'
 import {
   buildSub2APIStudioSettings,
   filterEligibleSub2APIKeys,
+  loadEligibleSub2APIStudioKeys,
+  loadStudioAgentSelection,
   stripSub2APIStudioProfileKeys,
   unwrapSub2APIResponse,
   type Sub2APIStudioGroup,
@@ -24,6 +26,11 @@ const keys: Sub2APIStudioKey[] = [
 ]
 
 describe('sub2api studio', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
   it('只返回绑定了可用图片分组的有效 Key', () => {
     expect(filterEligibleSub2APIKeys(groups, keys, new Date('2026-09-02T00:00:00Z'))).toEqual([
       {
@@ -90,6 +97,43 @@ describe('sub2api studio', () => {
     const stripped = stripSub2APIStudioProfileKeys(settings)
     expect(stripped.profiles[0].apiKey).toBe('')
     expect(settings.profiles[0].apiKey).toBe('sk-secret')
+  })
+
+  it('从用户的分组和 Key 列表发现对话模型，保留 Gemini 生图配置', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => 'test-session' })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (String(url).includes('/groups/available')) return Response.json({ code: 0, data: groups })
+      if (String(url).includes('/keys?')) return Response.json({ code: 0, data: { items: keys, total: keys.length } })
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer sk-wrong-group')
+      return Response.json({ data: [{ id: 'gpt-image-2.6' }, { id: 'gpt-6.1-sol' }] })
+    })
+    const { imageKeys, agentKeys } = await loadEligibleSub2APIStudioKeys()
+    const origin = 'https://studio.example.com'
+    const agent = await loadStudioAgentSelection(agentKeys, origin, imageKeys, new AbortController().signal)
+    expect(agent.status).toBe('ready')
+    const settings = normalizeSettings(buildSub2APIStudioSettings(
+      { ...DEFAULT_SETTINGS, activeProfileId: 'sub2api-studio-key-13' }, imageKeys, origin, agent.selection,
+    ))
+
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(settings.agentApiConfigMode).toBe('hybrid')
+    expect(getAgentTextApiProfile(settings)).toMatchObject({ provider: 'openai', apiMode: 'responses', model: 'gpt-6.1-sol' })
+    expect(getAgentImageApiProfile(settings)).toMatchObject({ id: 'sub2api-studio-key-13', studioGroupPlatform: 'gemini' })
+    expect(JSON.stringify(stripSub2APIStudioProfileKeys(settings))).not.toMatch(/sk-(?:available|wrong-group|wrong-platform)/)
+  })
+
+  it('区分没有可用文本模型和主站模型列表读取失败', async () => {
+    const agentKeys = filterEligibleSub2APIKeys(groups, keys, undefined, 'agent')
+    const origin = 'https://studio.example.com'
+    const signal = new AbortController().signal
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    await expect(loadStudioAgentSelection([], origin, [], signal)).resolves.toEqual({ status: 'empty' })
+    expect(fetchMock).not.toHaveBeenCalled()
+    fetchMock.mockImplementation(async () => Response.json({ data: [{ id: 'gpt-image-2.6' }] }))
+    await expect(loadStudioAgentSelection(agentKeys, origin, [], signal)).resolves.toEqual({ status: 'empty' })
+    fetchMock.mockImplementation(async () => new Response(null, { status: 503 }))
+    await expect(loadStudioAgentSelection(agentKeys, origin, [], signal)).resolves.toEqual({ status: 'error' })
+    expect(getAgentTextApiProfile(buildSub2APIStudioSettings(DEFAULT_SETTINGS, [], origin))).toBeNull()
   })
 
   it('解包 Sub2API 标准响应并保留兼容直返数据', () => {

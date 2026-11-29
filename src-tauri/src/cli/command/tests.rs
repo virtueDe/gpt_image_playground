@@ -21,6 +21,72 @@ fn generate_joins_words_and_collects_prompts() {
 }
 
 #[test]
+fn generate_parses_complexity_and_gif_flags() {
+    let cmd = run_parse(&["generate", "x", "--complexity", "low", "--format", "gif", "--frames", "4", "--frame-duration", "120"]).unwrap();
+    assert_eq!(cmd.arguments["complexity"], "low");
+    assert_eq!(cmd.arguments["output_format"], "gif");
+    assert_eq!(cmd.arguments["frame_count"], 4);
+    assert_eq!(cmd.arguments["frame_duration_ms"], 120);
+    assert!(run_parse(&["generate", "x", "--frames", "17"]).is_err());
+    assert!(run_parse(&["generate", "x", "--frame-duration", "10"]).is_err());
+}
+
+#[test]
+fn generate_parses_ratio_and_resolution() {
+    let cmd = run_parse(&["generate", "测试", "--aspect-ratio", "16:9", "--resolution", "2K"]).unwrap();
+    assert_eq!(cmd.arguments["aspect_ratio"], "16:9");
+    assert_eq!(cmd.arguments["resolution"], "2K");
+    assert!(run_parse(&["generate", "测试", "--resolution"]).is_err());
+}
+
+#[test]
+fn parameters_queries_profiles_without_changing_them() {
+    let cmd = run_parse(&["parameters", "--profile", "custom", "--model", "image-model", "--format", "webp", "--with-images", "--json"]).unwrap();
+    assert_eq!(cmd.tool, "get_parameters");
+    assert!(cmd.json);
+    assert_eq!(
+        cmd.arguments,
+        json!({ "profile_id": "custom", "model": "image-model", "output_format": "webp", "has_input_images": true }).as_object().unwrap().clone()
+    );
+    assert_eq!(run_parse(&["parameters", "--all"]).unwrap().arguments["all"], true);
+    assert!(run_parse(&["parameters"]).unwrap().arguments.is_empty());
+    assert!(run_parse(&["parameters", "--all", "--model", "image-model"]).is_err());
+    assert!(run_parse(&["parameters", "--all", "--profile", "custom"]).is_err());
+    assert!(run_parse(&["parameters", "extra"]).is_err());
+    assert!(run_parse(&["generate", "x", "--all"]).is_err());
+}
+
+#[test]
+fn profile_fetch_models_lists_or_appends_selected_models() {
+    let cmd = run_parse(&["profile", "fetch-models"]).unwrap();
+    assert_eq!(cmd.tool, "fetch_profile_models");
+    assert!(cmd.arguments.is_empty());
+    let cmd = run_parse(&["profile", "fetch-models", "--id", "custom", "--append", "a", "b", "--json"]).unwrap();
+    assert!(cmd.json);
+    assert_eq!(Value::Object(cmd.arguments), json!({ "id": "custom", "append": true, "models": ["a", "b"] }));
+    assert_eq!(run_parse(&["profile", "fetch-models", "--append"]).unwrap().arguments["append"], true);
+    assert!(run_parse(&["profile", "fetch-models", "extra"]).is_err());
+    assert!(run_parse(&["provider", "fetch-models"]).is_err());
+}
+
+#[test]
+fn result_delete_requires_task_and_positive_index() {
+    let cmd = run_parse(&["result", "delete", "task-1", "2", "--json"]).unwrap();
+    assert_eq!(cmd.tool, "delete_task_result");
+    assert_eq!(cmd.arguments, json!({ "task_id": "task-1", "index": 2 }).as_object().unwrap().clone());
+    assert!(cmd.json);
+    for args in [
+        vec!["result", "delete", "task-1"],
+        vec!["result", "delete", "task-1", "0"],
+        vec!["result", "delete", "task-1", "1.5"],
+        vec!["result", "delete", "task-1", "1", "extra"],
+        vec!["result", "clear", "task-1", "1"],
+    ] {
+        assert!(run_parse(&args).is_err());
+    }
+}
+
+#[test]
 fn reference_images_are_read_relative_to_cwd() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("ref.png"), [1u8, 2, 3]).unwrap();

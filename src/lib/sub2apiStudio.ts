@@ -3,6 +3,7 @@ import { DEFAULT_API_TIMEOUT, normalizeSettings } from './apiProfiles'
 import { readRuntimeEnv } from './runtimeEnv'
 
 const STUDIO_PROFILE_PREFIX = 'sub2api-studio-key-'
+const STUDIO_AGENT_PROFILE_PREFIX = 'sub2api-studio-agent-'
 const STUDIO_EMPTY_PROFILE_ID = 'sub2api-studio-empty'
 const API_KEY_PAGE_SIZE = 100
 
@@ -53,6 +54,10 @@ export function unwrapSub2APIResponse<T>(payload: T | Sub2APIApiEnvelope<T>): T 
 export function isSub2APIStudioProfile(profile: ApiProfile) {
   return profile.id.startsWith(STUDIO_PROFILE_PREFIX)
 }
+
+export type StudioAgentStatus = 'loading' | 'ready' | 'empty' | 'error'
+
+type StudioAgentSelection = Pick<EligibleSub2APIStudioKey, 'id' | 'name' | 'key' | 'groupName'> & { models: string[] }
 
 function studioProfileId(keyId: number) {
   return `${STUDIO_PROFILE_PREFIX}${keyId}`
@@ -105,13 +110,15 @@ export function filterEligibleSub2APIKeys(
   groups: Sub2APIStudioGroup[],
   keys: Sub2APIStudioKey[],
   now = new Date(),
+  purpose: 'image' | 'agent' = 'image',
 ): EligibleSub2APIStudioKey[] {
   const availableGroups = new Map(
     groups
       .filter((group) => (
         group.status === 'active' &&
-        group.allow_image_generation &&
-        (group.platform === 'openai' || group.platform === 'grok' || group.platform === 'gemini')
+        (purpose === 'agent'
+          ? group.platform === 'openai'
+          : group.allow_image_generation && (group.platform === 'openai' || group.platform === 'grok' || group.platform === 'gemini'))
       ))
       .map((group) => [group.id, group]),
   )
@@ -139,29 +146,40 @@ export function buildSub2APIStudioSettings(
   current: AppSettings,
   keys: EligibleSub2APIStudioKey[],
   origin: string,
+  agent?: StudioAgentSelection,
 ): AppSettings {
-  const profiles = keys.map((key) => createStudioProfile(
-    studioProfileId(key.id),
-    `${key.name} · ${key.groupName}`,
-    key.key,
-    origin,
-    key.groupPlatform,
-  ))
+  const profiles = keys.map((key) => {
+    const id = studioProfileId(key.id)
+    const previous = current.profiles.find((profile) => profile.id === id)
+    return {
+      ...createStudioProfile(id, `${key.name} · ${key.groupName}`, key.key, origin, key.groupPlatform),
+      selectedModel: previous?.selectedModel || previous?.model || undefined,
+    }
+  })
   const studioProfiles = profiles.length
     ? profiles
     : [createStudioProfile(STUDIO_EMPTY_PROFILE_ID, '暂无可用 Key', '', origin, 'openai')]
   const activeProfileId = studioProfiles.some((profile) => profile.id === current.activeProfileId)
     ? current.activeProfileId
     : studioProfiles[0].id
+  const agentId = agent ? `${STUDIO_AGENT_PROFILE_PREFIX}${agent.id}` : null
+  const textProfile: ApiProfile | undefined = agent && agentId ? {
+    ...createStudioProfile(agentId, `${agent.name} · ${agent.groupName}`, agent.key, origin, 'openai'),
+    provider: 'openai',
+    apiMode: 'responses',
+    model: agent.models.join(', '),
+    selectedModel: current.profiles.find((profile) => profile.id === agentId)?.selectedModel,
+    providerDrafts: undefined,
+  } : undefined
 
   const normalized = normalizeSettings({
     ...current,
     customProviders: [],
     providerOrder: ['openai', 'sb2api-async'],
-    profiles: studioProfiles,
+    profiles: textProfile ? [...studioProfiles, textProfile] : studioProfiles,
     activeProfileId,
-    agentApiConfigMode: 'off',
-    agentTextProfileId: null,
+    agentApiConfigMode: 'hybrid',
+    agentTextProfileId: agentId,
     agentImageProfileId: activeProfileId,
   })
 
@@ -182,13 +200,14 @@ export function buildSub2APIStudioSettings(
 }
 
 export function stripSub2APIStudioProfileKeys(settings: AppSettings): AppSettings {
+  const isManagedProfile = (profile: ApiProfile) => isSub2APIStudioProfile(profile) || profile.id.startsWith(STUDIO_AGENT_PROFILE_PREFIX)
   return {
     ...settings,
-    apiKey: settings.profiles.some((profile) => isSub2APIStudioProfile(profile) && profile.apiKey === settings.apiKey)
+    apiKey: settings.profiles.some((profile) => isManagedProfile(profile) && profile.apiKey === settings.apiKey)
       ? ''
       : settings.apiKey,
     profiles: settings.profiles.map((profile) => (
-      isSub2APIStudioProfile(profile) ? { ...profile, apiKey: '' } : profile
+      isManagedProfile(profile) ? { ...profile, apiKey: '' } : profile
     )),
   }
 }
@@ -231,7 +250,43 @@ export async function loadEligibleSub2APIStudioKeys(signal?: AbortSignal) {
     page += 1
   }
 
-  return filterEligibleSub2APIKeys(groups, keys)
+  const now = new Date()
+  return {
+    imageKeys: filterEligibleSub2APIKeys(groups, keys, now),
+    agentKeys: filterEligibleSub2APIKeys(groups, keys, now, 'agent'),
+  }
+}
+
+export async function loadStudioModels(baseUrl: string, key: string, signal: AbortSignal): Promise<string[]> {
+  const modelsUrl = `${baseUrl.replace(/\/+$/, '').replace(/\/v1(?:beta)?$/, '')}/v1/models`
+  const response = await fetch(modelsUrl, {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${key}` },
+    signal,
+  })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  const payload = await response.json() as { data?: Array<{ id?: string }> }
+  if (!Array.isArray(payload.data)) throw new Error('主站返回了无效的模型列表')
+  return [...new Set(payload.data.flatMap((item) => typeof item?.id === 'string' && item.id.trim() ? [item.id.trim()] : []))]
+}
+
+export async function loadStudioAgentSelection(keys: EligibleSub2APIStudioKey[], origin: string, imageKeys: EligibleSub2APIStudioKey[], signal: AbortSignal) {
+  const imageGroups = new Set(imageKeys.map((key) => key.groupId))
+  const candidates = [...keys].sort((a, b) => Number(imageGroups.has(a.groupId)) - Number(imageGroups.has(b.groupId)) || a.id - b.id)
+  let lookupFailed = false
+  const checkedGroups = new Set<number>()
+  for (const key of candidates) {
+    if (checkedGroups.has(key.groupId)) continue
+    try {
+      const models = (await loadStudioModels(origin, key.key, AbortSignal.any([signal, AbortSignal.timeout(5_000)])))
+        .filter((id) => !/(?:^|[\/_-])(?:images?|embeddings?|moderation|rerank|audio|tts|whisper|realtime|video|sora|dall[._-]?e|transcribe|banana)(?:$|[\/_-])/i.test(id))
+      if (models.length) return { status: 'ready' as const, selection: { ...key, models } }
+      checkedGroups.add(key.groupId)
+    } catch {
+      signal.throwIfAborted()
+      lookupFailed = true
+    }
+  }
+  return { status: lookupFailed ? 'error' as const : 'empty' as const }
 }
 
 export function getSub2APIStudioBackPath() {

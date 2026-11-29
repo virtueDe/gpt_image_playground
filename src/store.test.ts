@@ -1,15 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { strToU8, zipSync } from 'fflate'
 import { DEFAULT_PARAMS } from './types'
-import { createDefaultFalProfile, createDefaultOpenAIProfile, DEFAULT_RESPONSES_MODEL, DEFAULT_SETTINGS, normalizeSettings } from './lib/apiProfiles'
+import { createDefaultFalProfile, createDefaultOpenAIProfile, DEFAULT_IMAGES_MODEL, DEFAULT_RESPONSES_MODEL, DEFAULT_SETTINGS, normalizeSettings } from './lib/apiProfiles'
 import type { AgentConversation, ExportData, StoredImage, StoredImageThumbnail, TaskRecord } from './types'
 import { getSelectedImageMentionLabel } from './lib/promptImageMentions'
 import { hasActiveDataOperations, hasInterruptibleOperations, trackDataTransfer } from './lib/dataOperations'
 import { cancelDataProgress, useDataProgress } from './lib/dataProgress'
-import { deleteAgentRoundFromConversation, getActiveAgentRounds, getAgentConversationTaskIds, getAgentRoundTaskIds, remapAgentRoundMentionsForPathChange } from './lib/agentConversationState'
-import { cleanStaleAgentInputDrafts } from './lib/inputDraftState'
+import { deleteAgentRoundFromConversation, getActiveAgentRounds, getAgentConversationTaskIds, getAgentRoundTaskIds, normalizeAgentConversations, remapAgentRoundMentionsForPathChange } from './lib/agentConversationState'
+import { buildAgentApiInput } from './lib/agentInputBuilder'
+import { collectAgentRoundOutputImageSlots } from './lib/agentImageReferences'
+import { agentDraftKey, cleanStaleAgentInputDrafts } from './lib/inputDraftState'
 import { ALL_FAVORITES_COLLECTION_ID } from './lib/favoriteState'
 import { normalizePersistedState } from './lib/persistedState'
+import { getTaskOutputSlots } from './lib/taskState'
 import { setPresetConfig } from './lib/presetConfig'
 import { FetchConnectError } from './lib/platform'
 vi.mock('./lib/db', () => {
@@ -52,11 +55,11 @@ vi.mock('./lib/db', () => {
       agentConversations.clear()
       for (const conversation of conversations) agentConversations.set(conversation.id, conversation)
     },
-    getImage: async (id: string) => images.get(id),
+    getImage: vi.fn(async (id: string) => images.get(id)),
     getStoredImageThumbnail: async (id: string) => thumbnails.get(id),
     getImageThumbnail: async (id: string) => thumbnails.get(id),
     getImageMeta: async (id: string) => images.get(id),
-    getAllImageIds: async () => [...images.keys()],
+    getAllImageIds: vi.fn(async (opts?: { includeThumbnails?: boolean }) => [...new Set([...images.keys(), ...opts?.includeThumbnails ? thumbnails.keys() : []])]),
     getAllImages: async () => [...images.values()],
     putImage: async (image: StoredImage) => {
       images.set(image.id, image)
@@ -79,14 +82,14 @@ vi.mock('./lib/db', () => {
       images.set(id, { id, dataUrl, source, createdAt: Date.now() })
       return id
     },
-    storeImageWithSize: async (dataUrl: string, source: StoredImage['source'] = 'upload') => {
+    storeImageWithSize: vi.fn(async (dataUrl: string, source: StoredImage['source'] = 'upload') => {
       const id = `stored-image-${++imageSeq}`
       const size = dataUrl.match(/(\d+)x(\d+)/)
       const width = size ? Number(size[1]) : undefined
       const height = size ? Number(size[2]) : undefined
       images.set(id, { id, dataUrl, source, createdAt: Date.now(), width, height })
       return { id, width, height }
-    },
+    }),
   }
 })
 vi.mock('./lib/api', () => ({
@@ -139,12 +142,12 @@ vi.mock('./lib/browserNotification', async (importOriginal) => ({
   showBrowserNotification: vi.fn(() => true),
 }))
 import { showBrowserNotification } from './lib/browserNotification'
-import { clearAgentConversations, clearImages, clearTasks, commitTaskDeletion, deleteImage as deleteDbImage, deleteTask as deleteDbTask, getAllAgentConversations, getAllImageIds, getAllTasks, getImage, getStoredImageThumbnail, putAgentConversation, putImage, putImageThumbnail, putTask as putDbTask } from './lib/db'
+import { clearAgentConversations, clearImages, clearTasks, commitTaskDeletion, deleteImage as deleteDbImage, deleteTask as deleteDbTask, getAllAgentConversations, getAllImageIds, getAllTasks, getImage, getStoredImageThumbnail, putAgentConversation, putImage, putImageThumbnail, putTask as putDbTask, storeImageWithSize } from './lib/db'
 import { callImageApi } from './lib/api'
 import { callAgentResponsesApi, callBatchImageSingle } from './lib/agentApi'
 import { getFalQueuedImageResult } from './lib/falAiImageApi'
 import { removeKeyedBackgroundFromDataUrl } from './lib/transparentImage'
-import { clearData, clearFailedTasks, deleteFavoriteCollection, editOutputs, getErrorToastMessage, getPersistedState, getTaskApiProfile, importData, initStore, regenerateAgentAssistantMessage, removeMultipleTasks, removeTask, restoreExplicitPresetConfig, retryTask, reuseConfig, stopAgentResponse, submitAgentMessage, submitTask, taskMatchesFilterStatus, taskMatchesSearchQuery, useStore } from './store'
+import { clearData, clearFailedTasks, deleteFavoriteCollection, editAgentRoundMessage, editOutputs, getErrorToastMessage, getPersistedState, getTaskApiProfile, importData, initStore, retryAgentMessage, removeMultipleTasks, removeTask, removeTaskOutput, restoreExplicitPresetConfig, retryTask, reuseConfig, stopAgentResponse, submitAgentMessage, submitTask, taskMatchesFilterStatus, taskMatchesSearchQuery, useStore } from './store'
 
 const commitTaskDeletionImplementation = vi.mocked(commitTaskDeletion).getMockImplementation()!
 const deleteDbImageImplementation = vi.mocked(deleteDbImage).getMockImplementation()!
@@ -335,21 +338,25 @@ describe('task retry', () => {
     })
   })
 
-  it.each([false, true])('GIF 重试保留帧参数并兼容旧任务：%s', async (legacy) => {
-    const params: Partial<TaskRecord['params']> = { ...DEFAULT_PARAMS, output_format: 'gif', frame_count: 64, frame_duration_ms: 20 }
-    if (legacy) {
-      delete params.frame_count
-      delete params.frame_duration_ms
-    }
-    const source = task({ status: 'error', params: params as TaskRecord['params'] })
-    useStore.setState({ tasks: [source], appMode: 'gallery' })
-    vi.mocked(callImageApi).mockResolvedValue({ images: [] })
-    await retryTask(source)
-    await vi.waitFor(() => expect(callImageApi).toHaveBeenCalledOnce())
-    expect(vi.mocked(callImageApi).mock.calls[0][0].params).toMatchObject({
-      output_format: 'gif', frame_count: legacy ? 9 : 64, frame_duration_ms: legacy ? 200 : 20,
+  it('persists prompt hints and clears them when retrying without hints', async () => {
+    const hints = { prefix: '生成图像：', suffix: '请使用 google:search 搜索相关信息。' }
+    useStore.setState({ appMode: 'gallery', prompt: 'example', inputImages: [], params: { ...DEFAULT_PARAMS } })
+    vi.mocked(callImageApi).mockImplementationOnce(async (opts) => {
+      opts.onPromptHintsPrepared?.(hints)
+      throw new Error('example failure')
     })
-    await vi.waitFor(() => expect(useStore.getState().tasks[0].status).not.toBe('running'))
+    await submitTask()
+    await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('error'))
+    expect((await getAllTasks())[0].promptHints).toEqual(hints)
+    useStore.setState({ settings: { ...useStore.getState().settings, imagePromptHints: false } })
+    expect(useStore.getState().tasks[0].promptHints).toEqual(hints)
+    vi.mocked(callImageApi).mockImplementationOnce(async (opts) => {
+      opts.onPromptHintsPrepared?.(undefined)
+      return { images: [] }
+    })
+    await retryTask(useStore.getState().tasks[0])
+    await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).not.toBe('running'))
+    expect((await getAllTasks())[0].promptHints).toBeUndefined()
   })
 
   it('adds a new task created on a favorites page to the active collection', async () => {
@@ -577,7 +584,7 @@ describe('task retry', () => {
       appMode: 'gallery',
       prompt: 'prompt',
       inputImages: [],
-      params: { ...DEFAULT_PARAMS, output_format: 'png', transparent_output: true },
+      params: { ...DEFAULT_PARAMS, output_format: 'png', background: 'transparent', transparent_output: true },
       dismissedCodexCliPrompts: [],
       setConfirmDialog,
     })
@@ -709,34 +716,6 @@ describe('mask draft lifecycle in store actions', () => {
     expect(state.showToast).toHaveBeenCalledWith('任务已提交', 'success')
   })
 
-  it('Gemini 多图超时后仍保存成功图片与单张错误', async () => {
-    vi.useFakeTimers()
-    try {
-      const request = deferred<Awaited<ReturnType<typeof callImageApi>>>()
-      vi.mocked(callImageApi).mockImplementationOnce(() => request.promise)
-      const profile = {
-        ...createDefaultOpenAIProfile({ id: 'sub2api-studio-key-1', apiKey: 'test-key', model: 'banana-alias', timeout: 1 }),
-        provider: 'sb2api-async', studioGroupPlatform: 'gemini' as const,
-      }
-      useStore.setState({
-        settings: normalizeSettings({ ...DEFAULT_SETTINGS, profiles: [profile], activeProfileId: profile.id }),
-        params: { ...DEFAULT_PARAMS, n: 2 },
-      })
-      await submitTask()
-      await vi.advanceTimersByTimeAsync(1100)
-      expect(useStore.getState().tasks[0]?.status).toBe('running')
-      request.resolve({
-        images: ['data:image/png;base64,success'],
-        failedRequests: [{ requestIndex: 1, error: '请求超时' }],
-      })
-      await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('done'))
-      expect(useStore.getState().tasks[0].outputImages).toHaveLength(1)
-      expect(useStore.getState().tasks[0].outputErrors).toEqual([{ requestIndex: 1, error: '请求超时' }])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('does not apply the outer watchdog to concurrent Codex CLI custom requests', async () => {
     const request = deferred<Awaited<ReturnType<typeof callImageApi>>>()
     vi.mocked(callImageApi).mockImplementationOnce(() => request.promise)
@@ -779,7 +758,7 @@ describe('mask draft lifecycle in store actions', () => {
     setTimeoutSpy.mockRestore()
   })
 
-  it('stores decoded image size as actual size when the API omits size', async () => {
+  it('stores decoded dimensions on the image without duplicating them in actual params', async () => {
     const { callImageApi } = await import('./lib/api')
     vi.mocked(callImageApi).mockClear()
     vi.mocked(callImageApi).mockResolvedValueOnce({
@@ -797,13 +776,13 @@ describe('mask draft lifecycle in store actions', () => {
     await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('done'))
 
     const [task] = useStore.getState().tasks
-    expect(task.actualParams).toMatchObject({ size: '1254x1254', output_format: 'png', n: 1 })
-    expect(task.actualParamsByImage?.[task.outputImages[0]]).toMatchObject({ size: '1254x1254', output_format: 'png' })
+    expect(task.actualParams).toMatchObject({ output_format: 'png', n: 1 })
+    expect(task.actualParamsByImage?.[task.outputImages[0]]).toMatchObject({ output_format: 'png' })
     await clearTasks()
     await clearImages()
   })
 
-  it('keeps API-returned actual size over decoded image size', async () => {
+  it('discards API dimensions and persists decoded image dimensions separately', async () => {
     const { callImageApi } = await import('./lib/api')
     vi.mocked(callImageApi).mockClear()
     vi.mocked(callImageApi).mockResolvedValueOnce({
@@ -821,8 +800,9 @@ describe('mask draft lifecycle in store actions', () => {
     await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('done'))
 
     const [task] = useStore.getState().tasks
-    expect(task.actualParams?.size).toBe('1024x1024')
-    expect(task.actualParamsByImage?.[task.outputImages[0]].size).toBe('1024x1024')
+    expect(task.actualParams?.size).toBeUndefined()
+    expect(await getImage(task.outputImages[0])).toMatchObject({ width: 1254, height: 1254 })
+    expect(task.actualParamsByImage?.[task.outputImages[0]].size).toBeUndefined()
     await clearTasks()
     await clearImages()
   })
@@ -843,6 +823,7 @@ describe('mask draft lifecycle in store actions', () => {
         ...DEFAULT_PARAMS,
         output_format: 'png',
         output_compression: null,
+        background: 'transparent',
         transparent_output: true,
       },
     })
@@ -889,6 +870,7 @@ describe('mask draft lifecycle in store actions', () => {
         ...DEFAULT_PARAMS,
         output_format: 'webp',
         output_compression: 25,
+        background: 'transparent',
         transparent_output: true,
       },
     })
@@ -929,6 +911,7 @@ describe('mask draft lifecycle in store actions', () => {
       params: {
         ...DEFAULT_PARAMS,
         output_format: 'png',
+        background: 'transparent',
         transparent_output: true,
       },
     })
@@ -968,6 +951,7 @@ describe('mask draft lifecycle in store actions', () => {
         ...DEFAULT_PARAMS,
         output_format: 'png',
         output_compression: null,
+        background: 'transparent',
         transparent_output: true,
       },
     })
@@ -1009,6 +993,7 @@ describe('mask draft lifecycle in store actions', () => {
       params: {
         ...DEFAULT_PARAMS,
         output_format: 'png',
+        background: 'transparent',
         transparent_output: true,
       },
     })
@@ -1343,6 +1328,23 @@ describe('agent conversation persistence', () => {
     expect(serializedStoredTasks).not.toContain('legacy-task-base64')
   })
 
+  it('启动时清理历史任务中的尺寸类响应字段并写回', async () => {
+    const source = task({
+      id: 'legacy-size',
+      outputImages: ['a'],
+      params: { ...DEFAULT_PARAMS, size: '1024x1024', resolution: '1K' },
+      actualParams: { size: '2K', resolution: '2K', quality: 'high' },
+      actualParamsByImage: { a: { size: '2K', aspect_ratio: '1:1', output_format: 'png' } },
+    })
+    await putDbTask(source)
+    await initStore()
+    const loaded = useStore.getState().tasks.find((item) => item.id === source.id)
+    expect(loaded?.actualParams).toEqual({ quality: 'high' })
+    expect(loaded?.actualParamsByImage).toEqual({ a: { output_format: 'png' } })
+    expect(loaded?.params).toEqual(source.params)
+    expect((await getAllTasks()).find((item) => item.id === source.id)).toEqual(loaded)
+  })
+
   it('keeps agent conversations created while initStore is loading', async () => {
     const legacyConversation = agentConversation({ id: 'legacy-conversation', createdAt: 1, updatedAt: 1 })
     const earlyConversation = agentConversation({ id: 'early-conversation', createdAt: 2, updatedAt: 2 })
@@ -1357,6 +1359,43 @@ describe('agent conversation persistence', () => {
     expect(state.agentConversations.map((conversation) => conversation.id)).toEqual(['legacy-conversation', 'early-conversation'])
     expect(state.activeAgentConversationId).toBe('early-conversation')
     expect(stored.map((conversation) => conversation.id)).toEqual(['legacy-conversation', 'early-conversation'])
+  })
+
+  it('preserves a new conversation while interrupted tasks are being written back', async () => {
+    const existing = agentConversation({
+      id: 'existing', activeRoundId: 'round',
+      rounds: [{
+        id: 'round', index: 1, userMessageId: 'message', prompt: '原消息',
+        inputImageIds: [], outputTaskIds: [], status: 'done', createdAt: 1, finishedAt: 2, error: null,
+      }],
+      messages: [{ id: 'message', role: 'user', content: '原消息', roundId: 'round', createdAt: 1 }],
+    })
+    useStore.setState({ agentConversations: [], activeAgentConversationId: null })
+    await clearTasks()
+    await putAgentConversation(existing)
+    await putDbTask(task({ status: 'running' }))
+    const started = deferred<void>()
+    const release = deferred<void>()
+    const put = putDbTask
+    const saving = vi.spyOn(await import('./lib/db'), 'putTask').mockImplementationOnce(async (item) => {
+      started.resolve()
+      await release.promise
+      return put(item)
+    })
+
+    try {
+      const loading = initStore()
+      await started.promise
+      const added = useStore.getState().createAgentConversation()
+      release.resolve()
+      await loading
+      expect(added).not.toBe(existing.id)
+      expect(useStore.getState().activeAgentConversationId).toBe(added)
+      expect((await getAllAgentConversations()).map((item) => item.id)).toContain(added)
+    } finally {
+      release.resolve()
+      saving.mockRestore()
+    }
   })
 
   it('restores active conversation and draft when localStorage no longer stores conversations', async () => {
@@ -1388,6 +1427,47 @@ describe('agent conversation persistence', () => {
     expect(state.activeAgentConversationId).toBe('stored-conversation')
     expect(state.agentInputDrafts['stored-conversation']?.prompt).toBe('未发送草稿')
     expect(state.prompt).toBe('未发送草稿')
+  })
+
+  it.each([false, true])('hydrates the owning draft when typing during startup (privacy %s)', async (privacy) => {
+    await clearImages()
+    await clearAgentConversations()
+    await clearTasks()
+    const conversation = agentConversation({ id: 'loading-draft' })
+    await putAgentConversation(conversation)
+    const draft = {
+      prompt: '公开草稿', inputImages: [{ id: imageB.id, dataUrl: '' }],
+      maskDraft: null, maskEditorImageId: null, updatedAt: Date.now(),
+    }
+    useStore.setState({
+      appMode: 'agent', privacyMode: null, agentConversations: [conversation], activeAgentConversationId: conversation.id,
+      agentInputDrafts: privacy ? {} : { [conversation.id]: draft }, galleryInputDraft: privacy ? draft : null,
+      agentEditingRoundId: null, prompt: '', inputImages: [], maskDraft: null, maskEditorImageId: null,
+    })
+    const started = deferred<void>()
+    const release = deferred<void>()
+    vi.mocked(getImage).mockImplementationOnce(async () => {
+      started.resolve()
+      await release.promise
+      return imageB
+    })
+    const loading = initStore()
+    await started.promise
+    if (privacy) useStore.getState().togglePrivacyMode()
+    useStore.getState().setPrompt('刚输入的文字')
+    release.resolve()
+    await loading
+
+    const state = useStore.getState()
+    expect(state.prompt).toBe('刚输入的文字')
+    expect(state.inputImages).toEqual(privacy ? [] : [imageB])
+    if (privacy) {
+      expect(state.privacyMode?.inputSnapshot.galleryInputDraft).toMatchObject({ prompt: draft.prompt, inputImages: [imageB] })
+      state.togglePrivacyMode()
+      expect(useStore.getState()).toMatchObject({ prompt: draft.prompt, inputImages: [imageB] })
+    } else {
+      expect(state.agentInputDrafts[conversation.id]).toMatchObject({ prompt: state.prompt, inputImages: [imageB] })
+    }
   })
 
   it('clears masks and renumbers mentions when startup cannot restore a draft image', async () => {
@@ -1494,6 +1574,150 @@ describe('agent conversation persistence', () => {
 
 })
 
+describe('Seedream concurrent tasks', () => {
+  const profile = createDefaultOpenAIProfile({
+    id: 'seedream-profile', provider: 'bytedance', model: 'doubao-seedream-5-5-261028',
+    baseUrl: 'https://example.com/v1', apiKey: 'test-key', timeout: 1,
+  })
+
+  beforeEach(async () => {
+    await clearTasks()
+    await clearImages()
+    await clearAgentConversations()
+    vi.mocked(callImageApi).mockReset()
+    useStore.setState({
+      settings: normalizeSettings({ profiles: [profile], activeProfileId: profile.id }),
+      tasks: [], agentConversations: [], appMode: 'gallery', inputImages: [], maskDraft: null,
+      prompt: 'prompt', params: { ...DEFAULT_PARAMS, n: 3 },
+    })
+  })
+
+  it('lets direct child requests finish after the task timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const request = deferred<Awaited<ReturnType<typeof callImageApi>>>()
+      vi.mocked(callImageApi).mockImplementationOnce(() => request.promise)
+
+      await submitTask()
+      await vi.advanceTimersByTimeAsync(2000)
+      const current = useStore.getState().tasks[0]
+      expect(current.status).toBe('running')
+      expect(hasInterruptibleOperations([current], [], null)).toBe(true)
+
+      request.resolve({ images: ['data:image/png;base64,c3VjY2Vzcw=='], failedRequests: [{ requestIndex: 1, error: '请求超时' }] })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(useStore.getState().tasks[0]).toMatchObject({
+        status: 'done',
+        outputImages: [expect.any(String)],
+        outputErrors: [{ requestIndex: 1, error: '请求超时' }],
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('recovers all images from one saved custom batch ID without submitting again', async () => {
+    const customProfile = { ...profile, provider: 'custom-async' }
+    useStore.setState({ settings: normalizeSettings({
+      profiles: [customProfile], activeProfileId: customProfile.id,
+      customProviders: [{
+        id: 'custom-async', name: '测试',
+        submit: { path: 'submit', body: { n: '$params.n' }, taskIdPath: 'id' },
+        poll: { path: 'jobs/{task_id}', statusPath: 'status', successValues: ['done'],
+          failureValues: ['failed'], result: { b64JsonPaths: ['data.*.b64_json'] } },
+      }],
+    }) })
+    await putDbTask(task({
+      id: 'seedream-recover', apiProvider: customProfile.provider, apiProfileId: profile.id, apiModel: profile.model,
+      status: 'running', params: { ...DEFAULT_PARAMS, n: 3 }, customTaskId: 'job-1',
+    }))
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      expect(String(input)).toBe('https://example.com/v1/jobs/job-1')
+      expect(init?.method).toBe('GET')
+      return Response.json({ status: 'done', data: Array.from({ length: 3 }, () => ({ b64_json: 'c3VjY2Vzcw==' })) })
+    })
+    try {
+      await initStore()
+      await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('done'))
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const recovered = (await getAllTasks())[0]
+      expect(recovered.outputImages).toHaveLength(3)
+      expect(recovered.customTaskId).toBe('job-1')
+      expect(recovered.customRecoverable).toBe(false)
+    } finally {
+      fetchMock.mockRestore()
+    }
+  })
+})
+
+describe('custom task deletion cancels polling', () => {
+  const profile = createDefaultOpenAIProfile({
+    id: 'cancel-profile', provider: 'custom-async', model: 'seedream-5.5',
+    baseUrl: 'https://example.com/v1', apiKey: 'test-key',
+  })
+  beforeEach(async () => {
+    await clearTasks()
+    await clearImages()
+    await clearAgentConversations()
+    useStore.setState({
+      settings: normalizeSettings({
+        profiles: [profile], activeProfileId: profile.id,
+        customProviders: [{
+          id: 'custom-async', name: '测试',
+          submit: { path: 'submit', taskIdPath: 'id' },
+          poll: { path: 'jobs/{task_id}', intervalSeconds: 1, statusPath: 'status',
+            successValues: ['done'], failureValues: ['failed'], result: { b64JsonPaths: ['data.*.b64_json'] } },
+        }],
+      }),
+      tasks: [], agentConversations: [], appMode: 'gallery', prompt: 'test',
+      params: DEFAULT_PARAMS, inputImages: [], maskDraft: null, galleryInputDraft: null,
+    })
+  })
+
+  it.each(['submitted', 'recovered', 'inflight', 'clear'])('stops %s polling and keeps deleted tasks absent', async (mode) => {
+    vi.useFakeTimers()
+    let pollingSignal: AbortSignal | undefined
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      if (init?.method === 'POST') return Response.json({ id: 'job-1' })
+      pollingSignal = init?.signal ?? undefined
+      if (mode === 'inflight') return new Promise<Response>((_, reject) => {
+        pollingSignal?.addEventListener('abort', () => reject(pollingSignal?.reason), { once: true })
+      })
+      return Response.json({ status: 'pending' })
+    })
+    try {
+      if (mode === 'submitted') {
+        const api = await vi.importActual<typeof import('./lib/api')>('./lib/api')
+        vi.mocked(callImageApi).mockImplementationOnce(api.callImageApi)
+        await submitTask()
+      } else {
+        await putDbTask(task({
+          id: 'cancel-task', apiProvider: profile.provider, apiProfileId: profile.id, apiModel: profile.model,
+          status: 'running', customTaskId: 'job-1',
+        }))
+        await initStore()
+      }
+      await vi.advanceTimersByTimeAsync(1)
+      expect(pollingSignal).toBeDefined()
+      expect(pollingSignal?.aborted).toBe(false)
+      const callsBeforeDeletion = fetchMock.mock.calls.length
+      const removal = mode === 'clear'
+        ? clearData({ clearConfig: false, clearTasks: true })
+        : removeTask(useStore.getState().tasks[0])
+      expect(useStore.getState().tasks).toEqual([])
+      expect(pollingSignal?.aborted).toBe(true)
+      await removal
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(fetchMock).toHaveBeenCalledTimes(callsBeforeDeletion)
+      expect(await getAllTasks()).toEqual([])
+      expect(useStore.getState().tasks).toEqual([])
+    } finally {
+      fetchMock.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('fal task recovery', () => {
   beforeEach(async () => {
     await clearTasks()
@@ -1527,6 +1751,7 @@ describe('fal task recovery', () => {
       params: {
         ...DEFAULT_PARAMS,
         output_format: 'png',
+        background: 'transparent',
         transparent_output: true,
       },
       transparentOutput: true,
@@ -1542,6 +1767,7 @@ describe('fal task recovery', () => {
     await putDbTask(falTask)
     vi.mocked(getFalQueuedImageResult).mockResolvedValueOnce({
       images: ['data:image/png;base64,fal-recovered'],
+      searchGrounding: [{ sources: [{ uri: 'https://example.com/source', title: 'Source' }] }],
       actualParams: { output_format: 'png' },
       actualParamsList: [{ output_format: 'png' }],
       revisedPrompts: [],
@@ -1560,6 +1786,7 @@ describe('fal task recovery', () => {
       transparentOutput: true,
     })
     expect(recovered?.transparentOriginalImages).toHaveLength(1)
+    expect(recovered?.searchGrounding).toEqual([{ sources: [{ uri: 'https://example.com/source', title: 'Source' }] }])
     const outputImage = await getImage(recovered!.outputImages[0])
     const originalImage = await getImage(recovered!.transparentOriginalImages![0])
     expect(outputImage?.dataUrl).toBe('transparent:data:image/png;base64,fal-recovered')
@@ -1685,12 +1912,14 @@ describe('fal task recovery', () => {
         { id: 'assistant-a', role: 'assistant', content: '', roundId: 'round-a', outputTaskIds: [agentTask.id], createdAt: 2 },
       ],
     })
-    vi.mocked(getFalQueuedImageResult).mockResolvedValue({
+    const polling = deferred<Awaited<ReturnType<typeof getFalQueuedImageResult>>>()
+    vi.mocked(getFalQueuedImageResult).mockImplementationOnce(() => polling.promise)
+    const recoveredImages = {
       images: ['data:image/png;base64,agent-recovered'],
       actualParams: {},
       actualParamsList: [{}],
       revisedPrompts: [],
-    })
+    }
     const continuation = deferred<Awaited<ReturnType<typeof callAgentResponsesApi>>>()
     vi.mocked(callAgentResponsesApi).mockImplementationOnce(() => continuation.promise)
     useStore.setState({
@@ -1711,6 +1940,12 @@ describe('fal task recovery', () => {
     await putAgentConversation(conversation)
 
     await initStore()
+    await vi.waitFor(() => expect(getFalQueuedImageResult).toHaveBeenCalled())
+    await retryAgentMessage(conversation.id, 'round-a', 'assistant')
+    expect(useStore.getState().agentConversations[0].rounds).toHaveLength(1)
+    expect(useStore.getState().agentConversations[0].rounds[0].status).toBe('running')
+    expect(callAgentResponsesApi).not.toHaveBeenCalled()
+    polling.resolve(recoveredImages)
     await vi.waitFor(() => expect(callAgentResponsesApi).toHaveBeenCalledTimes(1))
     expect(useStore.getState().agentConversations[0].rounds[0]).toMatchObject({ status: 'running', error: null })
     expect(await useStore.getState().deleteAgentRound(conversation.id, 'round-a')).toBe('running')
@@ -1733,6 +1968,41 @@ describe('fal task recovery', () => {
     expect(round.responseOutput).toEqual(expect.arrayContaining([
       expect.objectContaining({ type: 'function_call_output', call_id: 'tool-a' }),
     ]))
+  })
+
+  it('serializes restored reply branches and releases rounds with incomplete recovery data', async () => {
+    const text = createDefaultOpenAIProfile({ apiKey: 'text-key', apiMode: 'responses' })
+    const fal = createDefaultFalProfile({ id: 'fal-profile', apiKey: 'fal-key' })
+    const ids = ['first', 'second', 'broken']
+    const conversation = agentConversation({
+      activeRoundId: 'first',
+      rounds: ids.map((id) => ({
+        id, index: 1, userBranchId: 'group', userMessageId: `user-${id}`, parentRoundId: null,
+        prompt: '画图', inputImageIds: [], outputTaskIds: [`task-${id}`],
+        responseOutput: [{ type: 'function_call', name: 'generate_image', call_id: id === 'broken' ? 'missing' : id, arguments: '{}' }],
+        status: 'running', error: null, createdAt: 1, finishedAt: null,
+      })),
+      messages: ids.map((id) => ({ id: `user-${id}`, role: 'user', content: '画图', roundId: id, createdAt: 1 })),
+    })
+    useStore.setState({ settings: normalizeSettings({
+      ...DEFAULT_SETTINGS, profiles: [text, fal], activeProfileId: text.id,
+      agentApiConfigMode: 'hybrid', agentTextProfileId: text.id, agentImageProfileId: fal.id,
+    }) })
+    await putAgentConversation(conversation)
+    for (const id of ids) {
+      await putDbTask(task({ id: `task-${id}`, apiProvider: 'fal', apiProfileId: fal.id, status: 'error',
+        falRequestId: id, falEndpoint: 'fal', falRecoverable: true, sourceMode: 'agent',
+        agentConversationId: conversation.id, agentRoundId: id, agentToolCallId: id }))
+    }
+    vi.mocked(getFalQueuedImageResult).mockResolvedValue({ images: [imageA.dataUrl], actualParams: {}, actualParamsList: [{}], revisedPrompts: [] })
+    const firstReply = deferred<Awaited<ReturnType<typeof callAgentResponsesApi>>>()
+    vi.mocked(callAgentResponsesApi).mockImplementationOnce(() => firstReply.promise)
+    await initStore()
+    await vi.waitFor(() => expect(useStore.getState().tasks.every((task) => task.status === 'done')).toBe(true))
+    expect(callAgentResponsesApi).toHaveBeenCalledTimes(1)
+    firstReply.resolve({ text: '完成', images: [], outputItems: [], responseId: 'first' })
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds.map((round) => round.status)).toEqual(['done', 'done', 'error']))
+    expect(callAgentResponsesApi).toHaveBeenCalledTimes(2)
   })
 
   it('records recovered Agent tool failures without continuing the Agent round', async () => {
@@ -1973,7 +2243,7 @@ describe('fal task recovery', () => {
     expect(useStore.getState().agentConversations[0].rounds[0]).toMatchObject({ status: 'error', error: '已停止生成。' })
   })
 
-  it('does not overwrite a stopped Agent task when an in-flight fal recovery completes', async () => {
+  it.each(['success', 'error', 'deleted'])('does not overwrite a stopped Agent task after a late fal %s', async (result) => {
     const agentTask = task({
       id: 'agent-fal-task',
       prompt: '画一只猫',
@@ -2008,6 +2278,7 @@ describe('fal task recovery', () => {
         prompt: '画一只猫',
         inputImageIds: [],
         outputTaskIds: [agentTask.id],
+        responseOutput: [{ type: 'function_call', name: 'generate_image', call_id: 'tool-a', arguments: '{}' }],
         status: 'running',
         error: null,
         createdAt: 1,
@@ -2029,19 +2300,17 @@ describe('fal task recovery', () => {
 
     await initStore()
     await vi.waitFor(() => expect(getFalQueuedImageResult).toHaveBeenCalledTimes(1))
-    useStore.setState((state) => ({
-      agentConversations: state.agentConversations.map((item) => item.id === 'conversation-a'
-        ? { ...item, rounds: item.rounds.map((round) => round.id === 'round-a' ? { ...round, status: 'running', error: null } : round) }
-        : item),
-    }))
-    stopAgentResponse('conversation-a')
-    recovery.resolve({
+    expect(useStore.getState().agentConversations[0].rounds[0].status).toBe('running')
+    if (result === 'deleted') await useStore.getState().deleteAgentConversation('conversation-a')
+    else stopAgentResponse('conversation-a')
+    if (result === 'error') recovery.reject(new Error('fal returned an error'))
+    else recovery.resolve({
       images: ['data:image/png;base64,should-not-write'],
       actualParams: {},
       actualParamsList: [{}],
       revisedPrompts: [],
     })
-    await recovery.promise
+    await recovery.promise.catch(() => {})
     await vi.waitFor(() => {
       expect(useStore.getState().tasks[0]).toMatchObject({ status: 'error', error: '已停止生成。', falRecoverable: false })
     })
@@ -2120,6 +2389,17 @@ describe('agent conversation creation', () => {
     })
   })
 
+  it('attaches the restored legacy Agent draft to the first conversation', () => {
+    const restored = normalizePersistedState({
+      appMode: 'agent', agentConversations: [], prompt: '第一条消息', inputImages: [imageA],
+    }, useStore.getState())!.state
+    useStore.setState(restored)
+    const id = useStore.getState().createAgentConversation()
+    const state = useStore.getState()
+    expect(state).toMatchObject({ activeAgentConversationId: id, prompt: '第一条消息', inputImages: [imageA], galleryInputDraft: null })
+    expect(state.agentInputDrafts[id]).toMatchObject({ prompt: '第一条消息', inputImages: [imageA] })
+  })
+
   it('refreshes the latest empty conversation instead of creating another one', () => {
     const olderEmpty = agentConversation({ id: 'older-empty', createdAt: 1_000, updatedAt: 1_000 })
     const latestEmpty = agentConversation({ id: 'latest-empty', createdAt: 2_000, updatedAt: 2_000 })
@@ -2185,6 +2465,144 @@ describe('agent conversation creation', () => {
 })
 
 describe('agent round deletion', () => {
+  function setupReplies() {
+    const rounds: AgentConversation['rounds'] = ['first', 'variant', 'followup', 'other'].map((id) => ({
+      id, index: id === 'followup' ? 2 : 1, parentRoundId: id === 'followup' ? 'first' : null,
+      userMessageId: `user-${id}`, assistantMessageId: `reply-${id}`,
+      ...(id === 'variant' ? { userBranchId: 'user-first' } : {}),
+      prompt: id, inputImageIds: [], outputTaskIds: [`task-${id}`],
+      responseId: `response-${id}`, responseOutput: [{ type: 'message', content: [{ type: 'output_text', text: id }] }],
+      status: 'done', error: null, createdAt: 1, finishedAt: 2,
+    }))
+    const conversation = agentConversation({
+      activeRoundId: 'variant',
+      visitedRoundIds: ['followup', 'first', 'variant'],
+      rounds,
+      messages: rounds.flatMap((round) => [
+        { id: round.userMessageId, roundId: round.id, role: 'user' as const, content: round.prompt, createdAt: 1 },
+        { id: round.assistantMessageId!, roundId: round.id, role: 'assistant' as const, content: round.id, createdAt: 2 },
+      ]),
+    })
+    useStore.setState({
+      agentConversations: [conversation],
+      tasks: rounds.map((round) => task({ id: round.outputTaskIds[0], agentRoundId: round.id })),
+    })
+    return conversation
+  }
+
+  it('deletes every reply to the selected input and preserves followups and other inputs', async () => {
+    const conversation = setupReplies()
+    expect(await useStore.getState().deleteAgentRound(conversation.id, 'variant')).toBe('deleted')
+    const updated = useStore.getState().agentConversations[0]
+    expect(updated.rounds.map((round) => round.id)).toEqual(['followup', 'other'])
+    expect(updated.rounds[0]).toMatchObject({ parentRoundId: null, index: 1 })
+    expect(updated.messages.map((message) => message.roundId)).toEqual(['followup', 'followup', 'other', 'other'])
+    expect(updated.visitedRoundIds).toEqual(['followup'])
+    expect(useStore.getState().tasks.map((task) => task.id)).toEqual(['task-followup', 'task-other'])
+  })
+
+  it('removes only the selected reply leaf and switches to the surviving reply path', async () => {
+    const conversation = setupReplies()
+    useStore.setState({ appMode: 'agent', activeAgentConversationId: conversation.id, agentEditingRoundId: null, agentInputDrafts: {} })
+    useStore.getState().setPrompt('只发给当前分支')
+    useStore.getState().setInputImages([imageA])
+    expect(await useStore.getState().deleteAgentAssistantMessage(conversation.id, 'reply-variant')).toBe('deleted')
+    const updated = useStore.getState().agentConversations[0]
+    expect(updated.rounds.map((round) => round.id)).toEqual(['first', 'followup', 'other'])
+    expect(useStore.getState()).toMatchObject({ prompt: '', inputImages: [] })
+    expect(updated.activeRoundId).toBe('followup')
+    expect(updated.visitedRoundIds).not.toContain('variant')
+    expect(useStore.getState().tasks.map((task) => task.id)).toEqual(['task-first', 'task-followup', 'task-other'])
+  })
+
+  it.each(['user', 'assistant'] as const)('isolates %s deletion when imported conversations reuse round and message IDs', async (role) => {
+    const a = setupReplies()
+    const variant = a.rounds[1]
+    variant.outputTaskIds.push('shared-legacy')
+    const b = agentConversation({
+      id: 'conversation-b', activeRoundId: variant.id,
+      rounds: [{ ...variant, outputTaskIds: ['task-b', 'legacy-b', 'shared-legacy'] }],
+      messages: a.messages.filter((message) => message.roundId === variant.id)
+        .map((message) => ({ ...message, outputTaskIds: ['task-b', 'legacy-b', 'shared-legacy'] })),
+    })
+    const tasks = [
+      ...useStore.getState().tasks,
+      task({ id: 'task-b', agentConversationId: b.id, agentRoundId: variant.id, agentMessageId: variant.assistantMessageId }),
+      task({ id: 'shared-legacy' }),
+      task({ id: 'legacy-b', agentRoundId: variant.id, agentMessageId: variant.assistantMessageId }),
+    ]
+    await clearTasks()
+    await clearAgentConversations()
+    useStore.setState({ tasks: [], agentConversations: [], activeAgentConversationId: null })
+    expect(await importData(importFile({
+      version: 3, exportedAt: new Date(0).toISOString(), tasks, agentConversations: [a, b], imageFiles: {},
+    }), { importConfig: false, importTasks: true })).toBe(true)
+    const key = agentDraftKey(b.id, 'edit', variant.id)
+    const draft = { prompt: 'B 编辑中的内容', inputImages: [], maskDraft: null, maskEditorImageId: null }
+    useStore.setState({
+      appMode: 'agent', activeAgentConversationId: b.id, agentEditingRoundId: variant.id,
+      agentInputDrafts: { [key]: draft }, prompt: draft.prompt,
+    })
+    const savedB = useStore.getState().agentConversations.find((item) => item.id === b.id)!
+    expect(getAgentConversationTaskIds(a, tasks)).not.toContain('task-b')
+    expect(getAgentConversationTaskIds(a, tasks)).not.toContain('legacy-b')
+    expect(getAgentConversationTaskIds(a, tasks, [a, b])).not.toContain('shared-legacy')
+    const result = role === 'user'
+      ? await useStore.getState().deleteAgentRound(a.id, variant.id)
+      : await useStore.getState().deleteAgentAssistantMessage(a.id, variant.assistantMessageId!)
+    expect(result).toBe('deleted')
+    const remaining = (await getAllTasks()).map((item) => item.id)
+    expect(remaining).toEqual(expect.arrayContaining(['task-b', 'legacy-b', 'shared-legacy']))
+    expect(remaining).not.toContain('task-variant')
+    expect((await getAllAgentConversations()).find((item) => item.id === b.id)).toEqual(savedB)
+    expect(useStore.getState()).toMatchObject({
+      agentEditingRoundId: variant.id, agentInputDrafts: { [key]: draft }, prompt: draft.prompt,
+    })
+  })
+
+  it('keeps separate replay prompts for imported conversations that share a legacy task', async () => {
+    const conversation = setupReplies()
+    const other = agentConversation({ id: 'other', rounds: [conversation.rounds[0], conversation.rounds[2]], activeRoundId: 'followup' })
+    const prompt = '参考 @第2轮图1'
+    useStore.setState({
+      agentConversations: [conversation, other],
+      tasks: useStore.getState().tasks.map((item) => ({ ...item, prompt })),
+    })
+    const original = useStore.getState().tasks.find((item) => item.id === 'task-followup')!
+    await putDbTask(original)
+    expect(await useStore.getState().deleteAgentRound(conversation.id, 'first')).toBe('deleted')
+    const stored = await getAllAgentConversations()
+    const affected = stored.find((item) => item.id === conversation.id)!.rounds.find((item) => item.id === 'followup')!
+    expect(affected.outputTaskPrompts).toEqual({ 'task-followup': '参考 @第1轮图1' })
+    expect((await getAllTasks()).find((item) => item.id === 'task-followup')?.prompt).toBe(prompt)
+    expect(useStore.getState().agentConversations.find((item) => item.id === other.id)).toEqual(other)
+  })
+
+  it('persists renumbered descendant prompts with the conversation when deleting its parent', async () => {
+    const conversation = setupReplies()
+    const prompt = '参考 @第2轮图1'
+    const tasks = useStore.getState().tasks.map((item) => ({ ...item, prompt }))
+    await Promise.all(tasks.map((item) => putDbTask(item)))
+    useStore.setState({ tasks })
+    expect(await useStore.getState().deleteAgentRound(conversation.id, 'first')).toBe('deleted')
+    const stored = await getAllTasks()
+    expect(stored.find((item) => item.id === 'task-followup')?.prompt).toBe('参考 @第1轮图1')
+    expect(stored.find((item) => item.id === 'task-other')?.prompt).toBe(prompt)
+    expect((await getAllAgentConversations()).find((item) => item.id === conversation.id)?.rounds[0].index).toBe(1)
+  })
+
+  it('keeps the original input and its followup when deleting their intermediate reply', async () => {
+    const conversation = setupReplies()
+    expect(await useStore.getState().deleteAgentAssistantMessage(conversation.id, 'reply-first')).toBe('deleted')
+    const updated = useStore.getState().agentConversations[0]
+    expect(updated.rounds[0]).toMatchObject({ id: 'first', assistantMessageId: undefined, responseId: undefined, responseOutput: undefined, outputTaskIds: [] })
+    expect(updated.rounds[1]).toEqual(conversation.rounds[1])
+    expect(updated.rounds[2].parentRoundId).toBe('first')
+    expect(updated.messages.map((message) => message.id)).toContain('user-first')
+    expect(updated.messages.map((message) => message.id)).not.toContain('reply-first')
+    expect(useStore.getState().tasks.map((task) => task.id)).toEqual(['task-variant', 'task-followup', 'task-other'])
+  })
+
   it('renumbers later rounds and remaps image mentions after deleting a middle round', () => {
     const conversation = agentConversation({
       activeRoundId: 'round-3',
@@ -2426,6 +2844,7 @@ describe('agent round deletion', () => {
           prompt: '第一轮',
           inputImageIds: [],
           outputTaskIds: ['task-message', 'task-keep'],
+          outputTaskPrompts: { 'task-message': '删除', 'task-keep': '保留' },
           status: 'done',
           error: null,
           createdAt: 1,
@@ -2440,6 +2859,8 @@ describe('agent round deletion', () => {
           prompt: '第二轮',
           inputImageIds: [],
           outputTaskIds: ['task-round', 'task-missing'],
+          outputTaskPrompts: { 'task-missing': '删除' },
+          deletedOutputTaskWidths: { 'task-missing': 2 },
           status: 'done',
           error: null,
           createdAt: 3,
@@ -2472,6 +2893,9 @@ describe('agent round deletion', () => {
     expect(updated.rounds.every((item) => item.assistantMessageId === undefined)).toBe(true)
     expect(updated.rounds[0].outputTaskIds).toEqual(['task-keep'])
     expect(updated.rounds[1].outputTaskIds).toEqual([])
+    expect(updated.rounds[0].outputTaskPrompts).toEqual({ 'task-keep': '保留' })
+    expect(updated.rounds[1].outputTaskPrompts).toBeUndefined()
+    expect(updated.rounds[1].deletedOutputTaskWidths).toBeUndefined()
     expect(updated.messages.map((message) => message.id)).toEqual(['user-1', 'user-2', 'assistant-keep'])
     expect(updated.messages.find((message) => message.id === 'assistant-keep')?.outputTaskIds).toEqual(['task-keep'])
     expect(state.tasks.map((item) => item.id)).toEqual(['task-keep'])
@@ -2608,6 +3032,33 @@ describe('agent round deletion', () => {
     expect(useStore.getState().tasks.map((item) => item.id)).toEqual(['task-concurrent'])
     expect(useStore.getState().agentConversations[0].rounds.map((round) => round.id)).toEqual(['round-concurrent'])
     expect(useStore.getState().agentConversations[0].messages.map((message) => message.id)).toEqual(['message-concurrent'])
+  })
+
+  it.each(['updated', 'removed'])('uses current conversation state when deletion fallback runs after it was %s', async (change) => {
+    await initStore()
+    const conversation = agentConversation({
+      activeRoundId: 'round-a',
+      rounds: [{
+        id: 'round-a', index: 1, parentRoundId: null, userMessageId: 'user-a',
+        prompt: '删除', inputImageIds: [], outputTaskIds: ['task-a'],
+        status: 'done', error: null, createdAt: 1, finishedAt: 2,
+      }],
+      messages: [{ id: 'user-a', role: 'user', content: '删除', roundId: 'round-a', createdAt: 1 }],
+    })
+    useStore.setState({
+      agentConversations: [conversation],
+      tasks: [task({ id: 'task-a', sourceMode: 'agent', agentConversationId: conversation.id, agentRoundId: 'round-a' })],
+    })
+    const pending = deferred<undefined>()
+    vi.mocked(commitTaskDeletion).mockImplementationOnce(() => pending.promise)
+    const deletion = useStore.getState().deleteAgentRound(conversation.id, 'round-a')
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds).toEqual([]))
+    const latest = { ...useStore.getState().agentConversations[0], title: '新回复后的会话' }
+    useStore.setState({ agentConversations: change === 'updated' ? [latest] : [] })
+    await vi.waitFor(async () => expect((await getAllAgentConversations()).map((item) => item.title)).toEqual(change === 'updated' ? [latest.title] : []))
+    pending.reject(new Error('atomic failed'))
+    await deletion
+    expect((await getAllAgentConversations()).map((item) => item.title)).toEqual(change === 'updated' ? [latest.title] : [])
   })
 
   it('reports a warning when both atomic persistence and its fallback fail after deletion', async () => {
@@ -2802,6 +3253,23 @@ describe('data import', () => {
     expect(stored.find((item) => item.id === invalid.id)?.startedAt).toBeUndefined()
   })
 
+  it('导入旧备份时清理尺寸类响应字段并持久化，保留请求参数', async () => {
+    const source = task({
+      id: 'imported-size', params: { ...DEFAULT_PARAMS, size: '1024x1024', resolution: '1K' },
+      actualParams: { size: '2K', aspect_ratio: '1:1', resolution: '2K', quality: 'high' },
+      actualParamsByImage: { a: { size: '1024x1024' } },
+    })
+    const imported = await importData(importFile({
+      version: 3, exportedAt: new Date(0).toISOString(), tasks: [source], imageFiles: {},
+    }), { importConfig: false, importTasks: true })
+    expect(imported).toBe(true)
+    const stored = (await getAllTasks()).find((item) => item.id === source.id)
+    expect(stored?.actualParams).toEqual({ quality: 'high' })
+    expect(stored?.actualParamsByImage).toBeUndefined()
+    expect(stored?.params).toEqual(source.params)
+    expect(useStore.getState().tasks.find((item) => item.id === source.id)).toEqual(stored)
+  })
+
   it('skips empty agent conversations when importing task data', async () => {
     const usedConversation = agentConversation({
       id: 'used-conversation',
@@ -2837,6 +3305,44 @@ describe('data import', () => {
     expect(imported).toBe(true)
     expect(state.agentConversations.map((conversation) => conversation.id)).toEqual(['used-conversation'])
     expect(state.activeAgentConversationId).toBe('used-conversation')
+  })
+
+  it.each([false, true])('keeps branch drafts and restores the selected composer after importing an older backup (privacy %s)', async (privacy) => {
+    const rounds: AgentConversation['rounds'] = ['a', 'b'].map((id) => ({
+      id, parentRoundId: null, index: 1, prompt: id, userMessageId: `user-${id}`,
+      inputImageIds: [], outputTaskIds: [], status: 'done', error: null, createdAt: 1, finishedAt: 2,
+    }))
+    const before = agentConversation({ rounds, activeRoundId: 'a' })
+    const profile = createDefaultOpenAIProfile({ id: 'text', apiKey: 'key', apiMode: 'responses' })
+    useStore.setState({
+      settings: normalizeSettings({ ...DEFAULT_SETTINGS, profiles: [profile], activeProfileId: profile.id }),
+      appMode: 'agent', agentConversations: [before], activeAgentConversationId: before.id,
+      prompt: '', inputImages: [], maskDraft: null, agentInputDrafts: {}, agentEditingRoundId: null, privacyMode: null,
+    })
+    const load = (rounds: AgentConversation['rounds']) => importData(importFile({
+      version: 3, exportedAt: new Date(0).toISOString(), tasks: [], imageFiles: {},
+      agentConversations: [{ ...before, rounds }],
+    }), { importConfig: false, importTasks: true })
+    useStore.getState().setPrompt('A 的追问')
+    useStore.getState().setActiveAgentRoundId(before.id, 'b')
+    useStore.getState().setPrompt('B 的追问')
+    if (privacy) useStore.getState().togglePrivacyMode()
+    expect(await load(rounds)).toBe(true)
+    if (privacy) {
+      expect(useStore.getState().activeAgentConversationId).toBeNull()
+      expect(getPersistedState(useStore.getState()).agentInputDrafts[before.id].prompt).toBe('A 的追问')
+      useStore.getState().togglePrivacyMode()
+      useStore.getState().setAppMode('agent')
+      useStore.getState().setActiveAgentConversationId(before.id)
+    }
+    expect(useStore.getState().prompt).toBe('A 的追问')
+    useStore.getState().setActiveAgentRoundId(before.id, 'b')
+    expect(useStore.getState().prompt).toBe('B 的追问')
+    await editAgentRoundMessage(before.id, rounds[1], 'b')
+    useStore.getState().setPrompt('编辑 B')
+    expect(await load([rounds[0]])).toBe(true)
+    expect(useStore.getState()).toMatchObject({ agentEditingRoundId: null, prompt: 'A 的追问' })
+    expect(useStore.getState().agentInputDrafts[agentDraftKey(before.id, 'edit', 'b')]).toBeUndefined()
   })
 
   it('merges imported agent conversations without replacing local conversations', async () => {
@@ -3192,7 +3698,7 @@ describe('agent draft lifecycle', () => {
       updatedAt: 1,
     },
     maskEditorImageId: imageA.id,
-    agentEditingRoundId: 'round-a',
+    agentEditingRoundId: null,
   }
 
   beforeEach(() => {
@@ -3214,6 +3720,49 @@ describe('agent draft lifecycle', () => {
       agentAssetPanelCollapsed: false,
       ...draftState,
     })
+  })
+
+  it('restores the followup draft when switching back to a branch', () => {
+    const state = useStore.getState()
+    state.setActiveAgentRoundId('conversation-a', 'round-a')
+    state.setPrompt('参考 @第2轮图1')
+    state.setInputImages([imageA])
+    state.setActiveAgentRoundId('conversation-a', 'round-b')
+    expect(useStore.getState()).toMatchObject({ prompt: '', inputImages: [] })
+    state.setPrompt('追问 B')
+    state.setActiveAgentRoundId('conversation-a', 'round-a')
+    expect(useStore.getState()).toMatchObject({ prompt: '参考 @第2轮图1', inputImages: [imageA] })
+  })
+
+  it('discards the visible draft when editing a different message', () => {
+    const state = useStore.getState()
+    state.setAgentEditingRoundId('round-a')
+    expect(useStore.getState()).toMatchObject({ prompt: '', inputImages: [], maskDraft: null, maskEditorImageId: null })
+    state.setPrompt('编辑 A')
+    state.setInputImages([imageA])
+    state.setAgentEditingRoundId('round-b')
+    expect(useStore.getState()).toMatchObject({ prompt: '', inputImages: [], agentInputDrafts: {} })
+    state.setAgentEditingRoundId('round-a')
+    expect(useStore.getState().prompt).toBe('')
+  })
+
+  it.each(['改过的消息', ''])('reopens the same edit after visiting the gallery, including cleared text (%s)', async (prompt) => {
+    const state = useStore.getState()
+    const round = { id: 'round-b', index: 1, userMessageId: 'user-b', prompt: '原文', inputImageIds: [], outputTaskIds: [],
+      status: 'done' as const, error: null, createdAt: 1, finishedAt: 2 }
+    useStore.setState({ agentConversations: [agentConversation({ rounds: [round], activeRoundId: round.id })] })
+    await editAgentRoundMessage('conversation-a', round, round.prompt)
+    expect(useStore.getState().prompt).toBe(round.prompt)
+    state.setPrompt(prompt)
+    if (prompt) state.setInputImages([imageB])
+    state.setAppMode('gallery')
+    state.setPrompt('画廊草稿')
+    state.setAppMode('agent')
+    await editAgentRoundMessage('conversation-a', round, round.prompt)
+    expect(useStore.getState()).toMatchObject({ prompt, inputImages: prompt ? [imageB] : [], agentEditingRoundId: round.id })
+    state.setAgentEditingRoundId(null)
+    await editAgentRoundMessage('conversation-a', round, round.prompt)
+    expect(useStore.getState()).toMatchObject({ prompt: round.prompt, inputImages: [] })
   })
 
   it('clears visible input but keeps the agent draft when returning to gallery mode', () => {
@@ -3862,6 +4411,185 @@ describe('task deletion', () => {
     expect(state.showToast).toHaveBeenCalledWith('任务已删除', 'success')
   })
 
+  it('preserves historical image numbers after deleting failed, individual and whole task outputs', async () => {
+    const failed = task({ id: 'failed', status: 'error' })
+    const animals = task({ id: 'animals', outputImages: ['cat', 'dog', 'fox'], removedOutputImageIndices: {} as number[] })
+    const last = task({ id: 'last', outputImages: ['fish'] })
+    const tasks = [failed, animals, last]
+    const first = {
+      id: 'first', index: 1, parentRoundId: null, userMessageId: 'u1', prompt: '生成', inputImageIds: [],
+      outputTaskIds: tasks.map((item) => item.id), status: 'done' as const, error: null, createdAt: 1, finishedAt: 2,
+    }
+    const second = { ...first, id: 'second', index: 2, parentRoundId: first.id, userMessageId: 'u2', outputTaskIds: [] }
+    const conversation = agentConversation({
+      activeRoundId: second.id, rounds: [first, second],
+      messages: [
+        { id: 'u1', roundId: first.id, role: 'user', content: '生成', createdAt: 1 },
+        { id: 'u2', roundId: second.id, role: 'user', content: '@第1轮图1 @第1轮图2 @第1轮图3 @第1轮图4', createdAt: 3 },
+      ],
+    })
+    await putAgentConversation(conversation)
+    await Promise.all(tasks.map(putDbTask))
+    useStore.setState({ tasks, agentConversations: [conversation] })
+    await removeTask(failed)
+    expect(collectAgentRoundOutputImageSlots(useStore.getState().agentConversations[0].rounds[0], useStore.getState().tasks))
+      .toEqual(['cat', 'dog', 'fox', 'fish'])
+    await removeTaskOutput(animals.id, getTaskOutputSlots(animals)[0])
+    const assertReplay = async (slots: Array<string | null>) => {
+      const [stored] = normalizeAgentConversations(JSON.parse(JSON.stringify(await getAllAgentConversations())))
+      const storedTasks = await getAllTasks()
+      expect(collectAgentRoundOutputImageSlots(stored.rounds[0], storedTasks)).toEqual(slots)
+      const input = await buildAgentApiInput({
+        conversation: stored, currentRound: stored.rounds[1], tasks: storedTasks, loadImage: async (id) => id,
+      })
+      const refs = slots.map((id, i) => `<${id ? 'ref' : 'removed_ref'} id="round-1-image-${i + 1}"`)
+      expect(input[2]).toEqual({ role: 'user', content: slots.flatMap((id, i) => [
+        ...(id ? [{ type: 'input_image', image_url: id }] : []),
+        { type: 'input_text', text: expect.stringContaining(refs[i]) },
+      ]) })
+      expect(input[3]).toMatchObject({ content: [{ text: refs.map((ref) => ref + ' />').join(' ') }] })
+    }
+    await assertReplay([null, 'dog', 'fox', 'fish'])
+    const updated = useStore.getState().tasks.find((item) => item.id === animals.id)!
+    await removeTaskOutput(updated.id, getTaskOutputSlots(updated)[1])
+    await assertReplay([null, 'dog', null, 'fish'])
+    await removeTask(updated)
+    await assertReplay([null, null, null, 'fish'])
+  })
+
+  it('删除中间图片并保存剩余结果、原图和图片参数', async () => {
+    const source = task({
+      params: { ...DEFAULT_PARAMS, n: 3 },
+      outputImages: ['a', 'b', 'c'],
+      transparentOriginalImages: ['original-a', 'original-b', ''],
+      actualParamsByImage: { a: { quality: 'high' }, b: { quality: 'low' } },
+      revisedPromptByImage: { a: 'A', b: 'B', c: 'C' },
+    })
+    for (const id of ['a', 'b', 'c', 'original-a', 'original-b']) {
+      await putImage({ id, dataUrl: `data:image/png;base64,${id}`, createdAt: 1 })
+    }
+    await putDbTask(source)
+    useStore.setState({ tasks: [source], detailTaskId: source.id })
+
+    await removeTaskOutput(source.id, getTaskOutputSlots(source)[1])
+
+    const updated = useStore.getState().tasks[0]
+    expect(updated.outputImages).toEqual(['a', 'c'])
+    expect(updated.transparentOriginalImages).toEqual(['original-a', ''])
+    expect(updated.actualParamsByImage).toEqual({ a: { quality: 'high' } })
+    expect(updated.revisedPromptByImage).toEqual({ a: 'A', c: 'C' })
+    expect(updated.params.n).toBe(3)
+    expect(useStore.getState().detailTaskId).toBe(source.id)
+    expect(await getAllTasks()).toEqual([updated])
+    expect((await getAllImageIds()).sort()).toEqual(['a', 'c', 'original-a'])
+  })
+
+  it('删除结果时保留其他任务及输入草稿引用的图片', async () => {
+    const source = task({ outputImages: ['a', 'b'], transparentOriginalImages: ['original-a', ''] })
+    const other = task({ id: 'other', inputImageIds: ['a'] })
+    await putImage({ id: 'a', dataUrl: 'data:image/png;base64,a', createdAt: 1 })
+    await putImage({ id: 'original-a', dataUrl: 'data:image/png;base64,original', createdAt: 1 })
+    useStore.setState({ tasks: [source, other], inputImages: [{ id: 'original-a', dataUrl: 'data:image/png;base64,original' }] })
+
+    await removeTaskOutput(source.id, getTaskOutputSlots(source)[0])
+
+    expect(useStore.getState().tasks[0].outputImages).toEqual(['b'])
+    expect((await getAllImageIds()).sort()).toEqual(['a', 'original-a'])
+  })
+
+  it('按槽位删除重复图片并保留剩余同图的元数据', async () => {
+    const source = task({
+      params: { ...DEFAULT_PARAMS, n: 4 },
+      outputImages: ['a', 'a', 'b'],
+      outputErrors: [{ requestIndex: 1, error: '没有返回图片' }],
+      transparentOriginalImages: ['original-first', 'original-second', ''],
+      actualParamsByImage: { a: { quality: 'high' } },
+      revisedPromptByImage: { a: 'A' },
+    })
+    await putImage({ id: 'a', dataUrl: 'data:image/png;base64,a', createdAt: 1 })
+    useStore.setState({ tasks: [source] })
+
+    await removeTaskOutput(source.id, getTaskOutputSlots(source)[2])
+
+    const updated = useStore.getState().tasks[0]
+    expect(getTaskOutputSlots(updated).map((slot) => slot.imageId || slot.error)).toEqual(['a', '没有返回图片', 'b'])
+    expect(updated.transparentOriginalImages).toEqual(['original-first', ''])
+    expect(updated.actualParamsByImage).toEqual(source.actualParamsByImage)
+    expect(updated.revisedPromptByImage).toEqual(source.revisedPromptByImage)
+    expect(await getImage('a')).toBeDefined()
+    expect(await getAllTasks()).toEqual([updated])
+  })
+
+  it('删除成功图片后清除失败记录会删除仅剩失败结果的任务', async () => {
+    const source = task({
+      params: { ...DEFAULT_PARAMS, n: 3 },
+      outputImages: ['a'],
+      outputErrors: [{ requestIndex: 1, error: '失败' }, { requestIndex: 2, error: '失败' }],
+    })
+    await putDbTask(source)
+    useStore.setState({ tasks: [source] })
+    await removeTaskOutput(source.id, getTaskOutputSlots(source)[0])
+    expect(getTaskOutputSlots(useStore.getState().tasks[0])).toHaveLength(2)
+
+    await clearFailedTasks()
+
+    expect(useStore.getState().tasks).toEqual([])
+    expect(await getAllTasks()).toEqual([])
+  })
+
+  it('连续删除图片和失败结果后保持翻页顺序，不按请求数量补空页', async () => {
+    const source = task({
+      params: { ...DEFAULT_PARAMS, n: 4 },
+      outputImages: ['a', 'b'],
+      outputErrors: [{ requestIndex: 1, error: '生成失败' }, { requestIndex: 3, error: '没有返回图片' }],
+    })
+    useStore.setState({ tasks: [source] })
+    await removeTaskOutput(source.id, getTaskOutputSlots(source)[0])
+    let updated = useStore.getState().tasks[0]
+    expect(getTaskOutputSlots(updated).map((slot) => slot.imageId || slot.error)).toEqual(['生成失败', 'b', '没有返回图片'])
+    await removeTaskOutput(source.id, getTaskOutputSlots(updated)[0])
+    updated = useStore.getState().tasks[0]
+    expect(getTaskOutputSlots(updated).map((slot) => slot.imageId || slot.error)).toEqual(['b', '没有返回图片'])
+    await removeTaskOutput(source.id, getTaskOutputSlots(updated)[1])
+    updated = useStore.getState().tasks[0]
+    expect(updated.outputImages).toEqual(['b'])
+    expect(updated.outputErrors).toEqual([])
+    expect(getTaskOutputSlots(updated)).toHaveLength(1)
+    expect(await getAllTasks()).toEqual([updated])
+  })
+
+  it('保留最后一个结果，不修改运行中的任务或已删除的结果', async () => {
+    const source = task({ outputImages: ['a', 'b'] })
+    useStore.setState({ tasks: [source] })
+    await removeTaskOutput(source.id, { imageId: 'missing', requestIndex: 0, error: '' })
+    expect(useStore.getState().tasks[0]).toBe(source)
+    await removeTaskOutput(source.id, getTaskOutputSlots(source)[1])
+    const updated = useStore.getState().tasks[0]
+    await removeTaskOutput(source.id, getTaskOutputSlots(updated)[0])
+    expect(useStore.getState().tasks[0]).toBe(updated)
+    const running = { ...source, status: 'running' as const }
+    useStore.setState({ tasks: [running] })
+    await removeTaskOutput(source.id, getTaskOutputSlots(running)[0])
+    expect(useStore.getState().tasks[0]).toBe(running)
+  })
+
+  it('保存失败时恢复结果并保留图片资源', async () => {
+    const source = task({ outputImages: ['a', 'b'] })
+    await putDbTask(source)
+    await putImage({ id: 'a', dataUrl: 'data:image/png;base64,a', createdAt: 1 })
+    useStore.setState({ tasks: [source] })
+    const saving = vi.spyOn(await import('./lib/db'), 'putTask').mockRejectedValueOnce(new Error('写入失败'))
+    try {
+      expect(await removeTaskOutput(source.id, getTaskOutputSlots(source)[0])).toBe(false)
+      expect(useStore.getState().tasks[0]).toBe(source)
+      expect(await getAllTasks()).toEqual([source])
+      expect(await getImage('a')).toBeDefined()
+      expect(useStore.getState().showToast).toHaveBeenCalledWith('删除失败，请重试', 'error')
+    } finally {
+      saving.mockRestore()
+    }
+  })
+
   it('still deletes the target DB record when sibling payload persistence fails', async () => {
     const rawResponsePayload = JSON.stringify({
       output: [
@@ -4345,7 +5073,7 @@ describe('task deletion', () => {
       },
       appMode: 'gallery',
       prompt: 'prompt',
-      params: { ...DEFAULT_PARAMS, output_format: 'png', transparent_output: true },
+      params: { ...DEFAULT_PARAMS, output_format: 'png', background: 'transparent', transparent_output: true },
     })
 
     await submitTask()
@@ -4625,6 +5353,62 @@ describe('agent built-in image tool failure', () => {
       size: '2048x2048',
       quality: 'high',
     })
+  })
+
+  it.each(['single', 'batch'])('skips Hybrid %s requests deleted while their task is being saved', async (mode) => {
+    const imageProfile = createDefaultOpenAIProfile({ id: 'image-profile', apiKey: 'image-key', apiMode: 'images' })
+    useStore.setState({
+      settings: normalizeSettings({
+        ...useStore.getState().settings,
+        profiles: [responsesProfile, imageProfile],
+        agentApiConfigMode: 'hybrid',
+        agentTextProfileId: responsesProfile.id,
+        agentImageProfileId: imageProfile.id,
+        agentMaxToolRounds: 3,
+      }),
+    })
+    vi.mocked(callAgentResponsesApi)
+      .mockResolvedValueOnce({
+        text: '', images: [], responseId: 'prepare-delete',
+        outputItems: [{
+          type: 'function_call',
+          name: mode === 'single' ? 'generate_image' : 'generate_image_batch',
+          call_id: 'prepare-call',
+          arguments: JSON.stringify(mode === 'single'
+            ? { id: 'deleted', prompt: 'deleted prompt' }
+            : { images: [{ id: 'deleted', prompt: 'deleted prompt' }, { id: 'live', prompt: 'live prompt' }] }),
+        }],
+      })
+      .mockResolvedValueOnce({ text: '完成', images: [], outputItems: [], responseId: 'prepare-done' })
+    vi.mocked(callImageApi).mockResolvedValue({ images: ['data:image/png;base64,live'], actualParams: {} })
+    const db = await import('./lib/db')
+    const original = db.putTask
+    const pending = deferred<void>()
+    const saving = vi.spyOn(db, 'putTask').mockImplementationOnce(async (task) => {
+      const id = await original(task)
+      await pending.promise
+      return id
+    })
+    try {
+      await submitAgentMessage()
+      await vi.waitFor(() => expect(saving).toHaveBeenCalled())
+      const deleted = useStore.getState().tasks.find((task) => task.prompt === 'deleted prompt')!
+      expect(deleted).toBeDefined()
+      expect(callImageApi).not.toHaveBeenCalled()
+      await removeTask(deleted)
+      pending.resolve()
+      await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds[0]?.status).toBe('done'))
+      expect(callImageApi).toHaveBeenCalledTimes(mode === 'single' ? 0 : 1)
+      expect(useStore.getState().tasks.some((task) => task.id === deleted.id)).toBe(false)
+      if (mode === 'batch') {
+        expect(vi.mocked(callImageApi).mock.calls[0][0].prompt).toBe('live prompt')
+        expect(useStore.getState().tasks).toEqual([expect.objectContaining({ prompt: 'live prompt', status: 'done' })])
+      }
+      expect(JSON.stringify(useStore.getState().agentConversations[0].rounds[0].responseOutput)).not.toContain('deleted prompt')
+    } finally {
+      pending.resolve()
+      saving.mockRestore()
+    }
   })
 
   it('does not commit or report a deleted Hybrid single-image result', async () => {
@@ -5050,7 +5834,7 @@ describe('agent built-in image tool failure', () => {
     })
   })
 
-  it('does not restore a deleted Agent task when its image and final response arrive late', async () => {
+  it.each([false, true])('does not restore a deleted Agent task when its final response arrives late (already generated %s)', async (alreadyGenerated) => {
     let deletedTaskId = ''
     let liveTaskId = ''
     vi.mocked(callAgentResponsesApi).mockImplementationOnce(async (opts) => {
@@ -5062,6 +5846,9 @@ describe('agent built-in image tool failure', () => {
       if (!liveTask) throw new Error('Live Agent task was not created')
       deletedTaskId = runningTask.id
       liveTaskId = liveTask.id
+      if (alreadyGenerated) {
+        await opts.onImageToolCompleted?.({ toolCallId: 'ig-deleted', dataUrl: 'data:image/png;base64,generated' })
+      }
       await removeTask(runningTask)
       await opts.onImageToolCompleted?.({
         toolCallId: 'ig-deleted',
@@ -5095,7 +5882,8 @@ describe('agent built-in image tool failure', () => {
     expect(state.tasks.map((item) => item.id)).toEqual([liveTaskId])
     expect((await getAllTasks()).map((item) => item.id)).toEqual([liveTaskId])
     expect(await getAllImageIds()).toEqual([])
-    expect(round.outputTaskIds).toEqual([liveTaskId])
+    expect(round.outputTaskIds).toEqual(alreadyGenerated ? [deletedTaskId, liveTaskId] : [liveTaskId])
+    expect(collectAgentRoundOutputImageSlots(round, state.tasks)).toEqual(alreadyGenerated ? [null] : [])
     expect(JSON.stringify(round.responseOutput)).not.toContain('ig-deleted')
     expect(JSON.stringify(round.responseOutput)).not.toContain('late-agent-base64')
     expect(JSON.stringify(round.responseOutput)).toContain('ig-live')
@@ -5340,6 +6128,85 @@ describe('agent batch reference resolution', () => {
     })
   })
 
+  it.each(['native-single', 'native-batch', 'hybrid-single', 'hybrid-batch'])('keeps the mask and its target together on %s retry', async (mode) => {
+    const state = useStore.getState()
+    const mask = { id: 'edit-mask', dataUrl: 'data:image/png;base64,bWFzaw==' }
+    await putImage(mask)
+    const imageProfile = createDefaultOpenAIProfile({ id: 'mask-images', apiKey: 'test', apiMode: 'images' })
+    if (mode.startsWith('hybrid')) {
+      state.setSettings(normalizeSettings({ ...state.settings, profiles: [responsesProfile, imageProfile], agentApiConfigMode: 'hybrid',
+        agentTextProfileId: responsesProfile.id, agentImageProfileId: imageProfile.id }))
+    }
+    const conversation = state.agentConversations[0]
+    useStore.setState({ agentConversations: [{ ...conversation, rounds: conversation.rounds.map((round) =>
+      round.id === 'round-2-b' ? { ...round, inputImageIds: [imageA.id], maskImageId: mask.id, maskTargetImageId: imageA.id }
+      : round.id === 'round-1' ? { ...round, inputImageIds: [imageB.id] } : round) }] })
+    const pending = deferred<Awaited<ReturnType<typeof callAgentResponsesApi>>>()
+    vi.mocked(callAgentResponsesApi).mockImplementationOnce(() => pending.promise)
+      .mockResolvedValue({ text: '完成', outputItems: [], images: [], responseId: 'done' })
+    vi.mocked(callImageApi).mockResolvedValue({ images: [imageB.dataUrl] })
+    vi.mocked(callBatchImageSingle).mockResolvedValue({ batchItemId: 'item', image: { dataUrl: imageB.dataUrl }, error: null })
+
+    await retryAgentMessage(conversation.id, 'round-2-b', 'assistant')
+    await vi.waitFor(() => expect(callAgentResponsesApi).toHaveBeenCalled())
+    const firstCall = vi.mocked(callAgentResponsesApi).mock.calls[0][0]
+    expect(firstCall.maskDataUrl).toBe(mask.dataUrl)
+    if (mode.startsWith('native')) {
+      const messages = firstCall.input as { content: { type: string; image_url?: string }[] }[]
+      expect(messages.flatMap((message) => message.content).filter((part) => part.type === 'input_image').map((part) => part.image_url))
+        .toEqual([imageA.dataUrl, imageB.dataUrl])
+    }
+    expect(await state.deleteAgentRound(conversation.id, 'round-1')).toBe('running')
+    expect(await state.deleteAgentAssistantMessage(conversation.id, 'assistant-1')).toBe('running')
+
+    const item = { id: 'item', prompt: '配合 <ref id="round-1-reference-1" /> 编辑底图' }
+    const single = mode.endsWith('single')
+    pending.resolve({ text: '', responseId: 'tool',
+      images: mode === 'native-single' ? [{ dataUrl: imageB.dataUrl, toolCallId: 'builtin' }] : [],
+      outputItems: mode === 'native-single' ? [] : [{ type: 'function_call', call_id: 'fn',
+        name: single ? 'generate_image' : 'generate_image_batch', arguments: JSON.stringify(single ? item : { images: [item] }) }] })
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds.find((round) => round.id === useStore.getState().agentConversations[0].activeRoundId)?.status).toBe('done'))
+    if (mode.startsWith('hybrid')) {
+      expect(vi.mocked(callImageApi).mock.lastCall?.[0]).toMatchObject({
+        maskDataUrl: mask.dataUrl, inputImageDataUrls: [imageA.dataUrl, imageB.dataUrl],
+      })
+    } else if (!single) {
+      expect(vi.mocked(callBatchImageSingle).mock.lastCall?.[0]).toMatchObject({
+        maskDataUrl: mask.dataUrl, referenceImageDataUrls: [imageA.dataUrl, imageB.dataUrl],
+        referenceIds: ['round-2-reference-1', 'round-1-reference-1'],
+      })
+    }
+    const activeRoundId = useStore.getState().agentConversations[0].activeRoundId
+    expect(useStore.getState().tasks.find((task) => task.agentRoundId === activeRoundId)).toMatchObject({
+      maskTargetImageId: imageA.id, maskImageId: mask.id, inputImageIds: mode === 'native-single' ? [imageA.id] : [imageA.id, imageB.id],
+    })
+  })
+
+  it('keeps ancestor references stable while preparing a new round', async () => {
+    vi.mocked(callAgentResponsesApi).mockResolvedValueOnce({ text: '完成', images: [], outputItems: [] })
+    const submission = submitAgentMessage()
+    const state = useStore.getState()
+    expect(state.agentConversations[0].rounds.some((round) => round.status === 'running')).toBe(false)
+    expect(await state.deleteAgentRound('conversation-a', 'round-1')).toBe('running')
+    await submission
+  })
+
+  it('does not submit a partially resolved batch item when a referenced slot is missing', async () => {
+    vi.mocked(callAgentResponsesApi).mockResolvedValueOnce({
+      text: '', images: [], responseId: 'missing-ref',
+      outputItems: [{ type: 'function_call', name: 'generate_image_batch', call_id: 'missing',
+        arguments: JSON.stringify({ images: [{ id: 'item', prompt: '<ref id="round-2-image-1" /> <ref id="round-2-image-2" />' }] }) }],
+    })
+    await submitAgentMessage()
+    await vi.waitFor(() => {
+      const conversation = useStore.getState().agentConversations[0]
+      expect(conversation.rounds.find((round) => round.id === conversation.activeRoundId)).toMatchObject({
+        status: 'error', error: '参考图片 round-2-image-2 已不存在',
+      })
+    })
+    expect(callBatchImageSingle).not.toHaveBeenCalled()
+  })
+
   it('resolves batch references from the active branch path only', async () => {
     vi.mocked(callAgentResponsesApi)
       .mockResolvedValueOnce({
@@ -5421,7 +6288,8 @@ describe('agent assistant regeneration', () => {
   const responsesProfile = createDefaultOpenAIProfile({ id: 'openai-responses', apiKey: 'openai-key', apiMode: 'responses' })
   let response: ReturnType<typeof deferred<Awaited<ReturnType<typeof callAgentResponsesApi>>>>
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await putImage(imageA)
     response = deferred<Awaited<ReturnType<typeof callAgentResponsesApi>>>()
     vi.mocked(callAgentResponsesApi).mockReset().mockImplementation(() => response.promise)
     useStore.setState({
@@ -5431,6 +6299,8 @@ describe('agent assistant regeneration', () => {
         activeProfileId: responsesProfile.id,
         alwaysShowRetryButton: false,
       }),
+      appMode: 'agent',
+      activeAgentConversationId: 'conversation-a',
       params: { ...DEFAULT_PARAMS, n: 4 },
       agentEditingRoundId: 'round-a',
       agentConversations: [
@@ -5476,8 +6346,266 @@ describe('agent assistant regeneration', () => {
     })
   })
 
+  it.each([
+    { streamImages: false, scope: 'reply' }, { streamImages: true, scope: 'reply' },
+    { streamImages: true, scope: 'conversation' }, { streamImages: true, scope: 'conversation-and-tasks' },
+  ])('discards late image writes after deleting $scope (streaming $streamImages)', async ({ streamImages, scope }) => {
+    const profile = { ...responsesProfile, streamImages }
+    useStore.setState({ settings: normalizeSettings({ ...DEFAULT_SETTINGS, profiles: [profile], activeProfileId: profile.id }) })
+    await putImage({ ...imageA, source: 'upload', createdAt: 1 })
+    const originalWrite = vi.mocked(storeImageWithSize).getMockImplementation()!
+    const release = deferred<void>()
+    const entered = deferred<void>()
+    vi.mocked(storeImageWithSize).mockImplementationOnce(async (...args) => {
+      entered.resolve()
+      await release.promise
+      return originalWrite(...args)
+    })
+    const image = { dataUrl: 'data:image/png;base64,late-branch-result', toolCallId: 'late-branch-image' }
+    vi.mocked(callAgentResponsesApi).mockImplementationOnce(async (opts) => {
+      await opts.onImageToolStarted?.({ toolCallId: image.toolCallId })
+      await opts.onImageToolCompleted?.(image)
+      return { images: [image], text: '迟到回复', outputItems: [], responseId: 'late-response' }
+    })
+    const keep = task({ id: 'previous-output', sourceMode: 'agent', agentConversationId: 'conversation-a', outputImages: [imageB.id] })
+    useStore.setState({ tasks: [keep] })
+    await putDbTask(keep)
+    await putImage({ ...imageB, source: 'generated', createdAt: 1 })
+    await retryAgentMessage('conversation-a', 'round-a', 'assistant')
+    await entered.promise
+    const [conversation] = useStore.getState().agentConversations
+    const id = conversation.activeRoundId!
+    if (scope === 'reply') {
+      stopAgentResponse(conversation.id)
+      const stopped = useStore.getState().agentConversations[0].messages.find((message) => message.roundId === id && message.role === 'assistant')!
+      expect(await useStore.getState().deleteAgentAssistantMessage(conversation.id, stopped.id)).toBe('deleted')
+    } else {
+      await useStore.getState().deleteAgentConversation(conversation.id, scope === 'conversation-and-tasks')
+    }
+    const deletes = vi.mocked(deleteDbImage).mock.calls.length
+    release.resolve()
+    await vi.waitFor(() => expect(vi.mocked(deleteDbImage).mock.calls.length).toBeGreaterThan(deletes))
+    const state = useStore.getState()
+    if (scope === 'reply') {
+      expect(state.tasks.some((task) => task.agentRoundId === id)).toBe(false)
+      expect(state.agentConversations[0].messages.some((message) => message.roundId === id)).toBe(false)
+      expect(state.agentConversations[0].rounds.map((round) => round.id)).toEqual(['round-a'])
+    } else {
+      expect(state.agentConversations).toHaveLength(0)
+      expect(state.tasks.some((task) => task.status === 'running')).toBe(false)
+      if (scope === 'conversation-and-tasks') {
+        expect(state.tasks).toEqual([])
+        expect(await getAllImageIds()).not.toContain(imageB.id)
+      } else {
+        expect(state.tasks.find((item) => item.id === keep.id)).toEqual(keep)
+        expect(await getAllImageIds()).toContain(imageB.id)
+      }
+    }
+  })
+
+  it('gives repeated image tool IDs independent tasks in each reply', async () => {
+    const profile = { ...responsesProfile, streamImages: true }
+    useStore.setState({ settings: normalizeSettings({ ...DEFAULT_SETTINGS, profiles: [profile], activeProfileId: profile.id }), tasks: [] })
+    await putImage({ ...imageA, source: 'upload', createdAt: 1 })
+    vi.mocked(callAgentResponsesApi).mockImplementation(async (opts) => {
+      const image = { toolCallId: 'same-call', dataUrl: `data:image/png;base64,${useStore.getState().tasks.length}` }
+      await opts.onImageToolStarted?.({ toolCallId: image.toolCallId })
+      await opts.onImageToolCompleted?.(image)
+      return { images: [image], text: '完成', outputItems: [], responseId: 'response' }
+    })
+    for (let i = 0; i < 2; i++) {
+      await retryAgentMessage('conversation-a', 'round-a', 'assistant')
+      await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds.every((round) => round.status !== 'running')).toBe(true))
+    }
+    const [first, second] = useStore.getState().agentConversations[0].rounds.slice(1)
+    expect(first.outputTaskIds).toHaveLength(1)
+    expect(second.outputTaskIds).toHaveLength(1)
+    expect(first.outputTaskIds[0]).not.toBe(second.outputTaskIds[0])
+    expect(useStore.getState().tasks.filter((task) => task.agentToolCallId === 'same-call').map((task) => task.agentRoundId).sort()).toEqual([first.id, second.id].sort())
+  })
+
+  it('keeps the edited message and its attachments when reselecting Agent mode', () => {
+    const state = useStore.getState()
+    state.setPrompt('编辑中的消息')
+    state.setInputImages([imageA])
+    state.setAppMode('agent')
+    expect(useStore.getState()).toMatchObject({ agentEditingRoundId: 'round-a', prompt: '编辑中的消息', inputImages: [imageA] })
+  })
+
+  it('shows a submitted followup while keeping the newly opened ancestor edit', async () => {
+    const state = useStore.getState()
+    useStore.setState({ agentEditingRoundId: null, prompt: '带图追问', inputImages: [imageA], maskDraft: null })
+    const pending = submitAgentMessage()
+    state.setAgentEditingRoundId('round-a')
+    state.setPrompt('正在修改原消息')
+    await pending
+    const latest = useStore.getState()
+    const [conversation] = latest.agentConversations
+    expect(getActiveAgentRounds(conversation).map((round) => round.prompt)).toEqual(['画一只猫', '带图追问'])
+    expect(latest).toMatchObject({ agentEditingRoundId: 'round-a', prompt: '正在修改原消息' })
+    state.setAgentEditingRoundId(null)
+    expect(useStore.getState().agentConversations[0].activeRoundId).toBe(conversation.rounds[1].id)
+  })
+
+  it('continues the current conversation after leaving privacy mode while editing its first message', async () => {
+    const state = useStore.getState()
+    state.togglePrivacyMode()
+    state.setAppMode('agent')
+    const id = state.createAgentConversation()
+    const conversation = () => useStore.getState().agentConversations.find((item) => item.id === id)!
+    const api = vi.mocked(callAgentResponsesApi)
+    api.mockResolvedValue({ text: '收到', images: [], outputItems: [], responseId: 'reply' })
+    for (const prompt of ['第一轮', '第二轮']) {
+      state.setPrompt(prompt)
+      await submitAgentMessage()
+      await vi.waitFor(() => expect(conversation().rounds.every((round) => round.status === 'done')).toBe(true))
+    }
+    const [first, second] = conversation().rounds
+    await editAgentRoundMessage(id, first, first.prompt)
+    expect(useStore.getState().agentEditingRoundId).toBe(first.id)
+    state.togglePrivacyMode()
+    expect(useStore.getState()).toMatchObject({ agentEditingRoundId: null, prompt: '' })
+
+    state.setPrompt('继续追问')
+    await submitAgentMessage()
+    expect(conversation().rounds[2].parentRoundId).toBe(second.id)
+    await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(3))
+    expect(api.mock.calls[2][0].input).toMatchObject([
+      { role: 'user', content: [{ text: '第一轮' }] },
+      { role: 'assistant', content: [{ text: '收到' }] },
+      { role: 'user', content: [{ text: '第二轮' }] },
+      { role: 'assistant', content: [{ text: '收到' }] },
+      { role: 'user', content: [{ text: '继续追问' }] },
+    ])
+  })
+
+  it('ignores images loaded after switching to another edit', async () => {
+    const [conversation] = useStore.getState().agentConversations
+    const original = { ...conversation.rounds[0], id: 'edit-a', inputImageIds: ['slow-edit-image'] }
+    const other = { ...original, id: 'edit-b', inputImageIds: [] }
+    useStore.setState({ agentConversations: [{ ...conversation, rounds: [original, other] }] })
+    const loading = deferred<Awaited<ReturnType<typeof getImage>>>()
+    vi.mocked(getImage).mockImplementationOnce(() => loading.promise)
+    const pending = editAgentRoundMessage(conversation.id, original, '编辑 A')
+    await editAgentRoundMessage(conversation.id, other, '编辑 B')
+    loading.resolve(undefined)
+    await pending
+    expect(useStore.getState()).toMatchObject({ agentEditingRoundId: other.id, prompt: '编辑 B', inputImages: [] })
+  })
+
+  it('keeps the visible draft when the historical mask is unavailable and blocks a submit while it loads', async () => {
+    const state = useStore.getState()
+    const conversation = state.agentConversations[0]
+    const original = { ...conversation.rounds[0], inputImageIds: ['delayed-base'], maskTargetImageId: 'delayed-base', maskImageId: 'lost-edit-mask' }
+    useStore.setState({
+      agentConversations: [{ ...conversation, rounds: [original] }], agentEditingRoundId: null, agentInputDrafts: {},
+      prompt: '尚未发出的追问', inputImages: [], maskDraft: null,
+    })
+    const loading = deferred<Awaited<ReturnType<typeof getImage>>>()
+    vi.mocked(getImage).mockImplementationOnce(() => loading.promise)
+    const pending = editAgentRoundMessage(conversation.id, original, original.prompt)
+    await submitAgentMessage()
+    expect(state.showToast).toHaveBeenCalledWith('正在读取待编辑消息的图片，请稍候', 'info')
+    loading.resolve({ ...imageA, id: 'delayed-base' })
+    await pending
+    expect(state.showToast).toHaveBeenCalledWith('遮罩或底图已不存在，无法编辑此消息', 'error')
+    expect(useStore.getState()).toMatchObject({ agentEditingRoundId: null, prompt: '尚未发出的追问' })
+    expect(callAgentResponsesApi).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('consumes a pending public submission while preserving the private draft (first message %s)', async (first) => {
+    const state = useStore.getState()
+    if (first) useStore.setState({ agentConversations: [], activeAgentConversationId: null })
+    useStore.setState({ agentEditingRoundId: null, maskDraft: null, agentInputDrafts: {} })
+    state.setPrompt('公开会话的带图消息')
+    state.setInputImages([imageA])
+    const pending = submitAgentMessage()
+    const id = useStore.getState().activeAgentConversationId!
+    state.togglePrivacyMode()
+    expect(useStore.getState().privacyMode?.hiddenConversationIds.has(id)).toBe(true)
+    state.setAppMode('agent')
+    const privateId = state.createAgentConversation()
+    expect(privateId).not.toBe(id)
+    state.setPrompt('隐私模式的草稿')
+    await pending
+    const current = useStore.getState()
+    expect(current.prompt).toBe('隐私模式的草稿')
+    expect(current.privacyMode?.inputSnapshot).toMatchObject({ prompt: '', inputImages: [] })
+    expect(current.privacyMode?.inputSnapshot.agentInputDrafts[id]).toBeUndefined()
+    const rounds = current.agentConversations.find((item) => item.id === id)!.rounds
+    expect(rounds[rounds.length - 1].prompt).toBe('公开会话的带图消息')
+    state.togglePrivacyMode()
+    state.setActiveAgentConversationId(id)
+    expect(useStore.getState()).toMatchObject({ prompt: '', inputImages: [] })
+  })
+
+  it('cancels a preparing submission when deleting a conversation and clears its privacy snapshot', async () => {
+    const state = useStore.getState()
+    state.setAgentEditingRoundId(null)
+    state.setPrompt('删除前的追问')
+    state.setInputImages([imageA])
+    const pending = submitAgentMessage()
+    state.togglePrivacyMode()
+    expect(useStore.getState().privacyMode?.inputSnapshot.activeAgentConversationId).toBe('conversation-a')
+    await state.deleteAgentConversation('conversation-a')
+    await pending
+    const snapshot = useStore.getState().privacyMode!.inputSnapshot
+    expect(snapshot).toMatchObject({ activeAgentConversationId: null, prompt: '', inputImages: [] })
+    expect(snapshot.agentInputDrafts).not.toHaveProperty('conversation-a')
+    state.togglePrivacyMode()
+    expect(useStore.getState().agentConversations).toEqual([])
+    expect(useStore.getState().agentInputDrafts).not.toHaveProperty('conversation-a')
+    expect(callAgentResponsesApi).not.toHaveBeenCalled()
+  })
+
+  it('keeps a pending send on its captured branch and consumes the submitted draft only once', async () => {
+    const state = useStore.getState()
+    const original = state.agentConversations[0]
+    const other = { ...original.rounds[0], id: 'round-b', userMessageId: 'user-b' }
+    useStore.setState({
+      appMode: 'agent', activeAgentConversationId: original.id, agentEditingRoundId: null,
+      agentConversations: [{ ...original, rounds: [...original.rounds, other] }],
+      prompt: '追问 A', inputImages: [imageA], maskDraft: null, agentInputDrafts: {},
+    })
+    const pending = submitAgentMessage()
+    const duplicate = submitAgentMessage()
+    state.setActiveAgentRoundId(original.id, other.id)
+    state.setPrompt('追问 B')
+    await Promise.all([pending, duplicate])
+    const latest = useStore.getState()
+    const [conversation] = latest.agentConversations
+    expect(conversation.rounds).toHaveLength(3)
+    expect(conversation.rounds[2]).toMatchObject({ parentRoundId: 'round-a', prompt: '追问 A' })
+    expect(conversation.activeRoundId).toBe(other.id)
+    expect(latest.prompt).toBe('追问 B')
+    expect(Object.values(latest.agentInputDrafts).some((draft) => draft.prompt === '追问 A')).toBe(false)
+  })
+
+  it.each(['assistant', 'user'] as const)('blocks a %s retry while a gallery batch is active', async (role) => {
+    useStore.getState().setBatchProgress({ started: 1, finished: 0, total: 2 })
+    try {
+      await retryAgentMessage('conversation-a', 'round-a', role)
+      expect(useStore.getState().showToast).toHaveBeenCalledWith('画廊批量任务进行中，请等待完成或回到画廊停止后再提交', 'error')
+      expect(useStore.getState().agentConversations[0].rounds).toHaveLength(1)
+      expect(callAgentResponsesApi).not.toHaveBeenCalled()
+    } finally {
+      useStore.getState().setBatchProgress(null)
+    }
+  })
+
+  it.each(['assistant', 'user'] as const)('fails a %s retry before sending when its stored attachment is missing', async (role) => {
+    const original = useStore.getState().agentConversations[0]
+    useStore.setState({ agentConversations: [{ ...original, rounds: [{ ...original.rounds[0], inputImageIds: ['missing-source'] }] }] })
+    await retryAgentMessage(original.id, original.rounds[0].id, role)
+    await vi.waitFor(() => expect(useStore.getState().agentConversations[0].rounds[1]).toMatchObject({
+      status: 'error', error: '第 1 张输入图片已不存在',
+    }))
+    expect(callAgentResponsesApi).not.toHaveBeenCalled()
+    expect(useStore.getState().agentConversations[0].rounds[0].status).toBe('done')
+  })
+
   it('creates a sibling round from the assistant message regardless of retry setting', async () => {
-    await regenerateAgentAssistantMessage('conversation-a', 'round-a')
+    await retryAgentMessage('conversation-a', 'round-a', 'assistant')
 
     const conversation = useStore.getState().agentConversations[0]
     const newRound = conversation.rounds.find((round) => round.id !== 'round-a')
@@ -5499,7 +6627,7 @@ describe('agent assistant regeneration', () => {
     expect(useStore.getState().agentEditingRoundId).toBeNull()
   })
 
-  it('overwrites the same round when regenerating an error assistant message', async () => {
+  it.each(['user', 'assistant'] as const)('preserves the failed round when retrying the %s card', async (role) => {
     useStore.setState({
       agentConversations: [
         agentConversation({
@@ -5527,22 +6655,17 @@ describe('agent assistant regeneration', () => {
       ],
     })
 
-    await regenerateAgentAssistantMessage('conversation-a', 'round-a')
+    await retryAgentMessage('conversation-a', 'round-a', role)
 
     const conversation = useStore.getState().agentConversations[0]
-    expect(conversation.rounds).toHaveLength(1)
-    expect(conversation.activeRoundId).toBe('round-a')
-    expect(conversation.rounds[0]).toMatchObject({
-      id: 'round-a',
-      status: 'running',
-      error: null,
-      outputTaskIds: [],
-      finishedAt: null,
-    })
-    expect(conversation.messages.find((message) => message.id === 'assistant-a')).toMatchObject({
-      content: '',
-      outputTaskIds: [],
-    })
+    expect(conversation.rounds).toHaveLength(2)
+    const [original, retry] = conversation.rounds
+    expect(original).toMatchObject({ status: 'error', error: '失败', outputTaskIds: ['task-a'] })
+    expect(conversation.messages.find((message) => message.id === 'assistant-a')?.content).toBe('请求失败：失败')
+    expect(conversation.activeRoundId).toBe(retry.id)
+    expect(retry.userBranchId).toBe(role === 'assistant' ? original.userMessageId : retry.userMessageId)
+    expect(retry.userMessageId).not.toBe(original.userMessageId)
+    expect(retry.outputTaskIds).toEqual([])
   })
 })
 
@@ -5572,11 +6695,6 @@ describe('reused task API profile', () => {
       showToast: vi.fn(),
       setConfirmDialog: vi.fn(),
     })
-  })
-
-  it('复用 GIF 任务时保留帧数和时长', async () => {
-    await reuseConfig(task({ params: { ...DEFAULT_PARAMS, output_format: 'gif', frame_count: 32, frame_duration_ms: 50 } }))
-    expect(useStore.getState().params).toMatchObject({ output_format: 'gif', frame_count: 32, frame_duration_ms: 50 })
   })
 
   it('resolves a task API profile by stored profile id', () => {
@@ -5647,7 +6765,7 @@ describe('reused task API profile', () => {
     expect(getTaskApiProfile(useStore.getState().settings, sourceTask)).toMatchObject({
       id: profile.id,
       provider: 'provider-old',
-      model: 'gpt-image-2.5-sunburst',
+      model: DEFAULT_IMAGES_MODEL,
     })
   })
 
@@ -6117,5 +7235,174 @@ describe('privacy mode', () => {
     await vi.waitFor(() => expect(useStore.getState().tasks[0]?.status).toBe('error'))
     expect(showBrowserNotification).toHaveBeenCalledOnce()
     expect(useStore.getState().detailTaskId).toBe(useStore.getState().tasks[0].id)
+  })
+})
+
+describe('lightbox reference context', () => {
+  afterEach(() => useStore.getState().setLightboxImageId(null))
+
+  it('keeps markup and comments per task for the same image, and plain previews inherit no markup', () => {
+    const open = useStore.getState().setLightboxImageId
+    open('original', ['original'], 'comment A', { original: 'markup-a' })
+    expect(useStore.getState().lightboxMarkupIds).toEqual({ original: 'markup-a' })
+    open('original', ['original'], 'comment B', { original: 'markup-b' })
+    expect(useStore.getState().lightboxMarkupIds).toEqual({ original: 'markup-b' })
+    expect(useStore.getState().lightboxCommentPrompt).toBe('comment B')
+    open('original')
+    expect(useStore.getState().lightboxMarkupIds).toEqual({})
+    expect(useStore.getState().lightboxCommentPrompt).toBeNull()
+  })
+
+  it('clears markup context when the lightbox closes', () => {
+    useStore.getState().setLightboxImageId('original', ['original'], null, { original: 'markup' })
+    useStore.getState().setLightboxImageId(null)
+    expect(useStore.getState().lightboxMarkupIds).toEqual({})
+  })
+})
+
+
+describe('参考图数量限制入口', () => {
+  const images = Array.from({ length: 6 }, (_, idx) => ({ id: `limit-${idx}`, dataUrl: `data:image/png;base64,${idx}` }))
+  const profile = createDefaultFalProfile({ id: 'limit-fal', apiKey: 'test-key', model: 'xai/grok-imagine-image/v2.0' })
+
+  beforeEach(() => {
+    vi.mocked(callImageApi).mockClear()
+    useStore.setState({
+      settings: normalizeSettings({ ...DEFAULT_SETTINGS, profiles: [profile], activeProfileId: profile.id }),
+      appMode: 'gallery', prompt: '测试', inputImages: [], params: { ...DEFAULT_PARAMS }, tasks: [],
+      reusedTaskApiProfileId: null, reusedTaskApiModel: null, reusedTaskApiProfileMissing: false,
+      maskDraft: null, batchProgress: null, showToast: vi.fn(),
+    })
+  })
+
+  it('共用添加入口保留超限图片，重复图片不占名额', () => {
+    for (const img of images.slice(0, 5)) useStore.getState().addInputImage(img)
+    expect(() => useStore.getState().addInputImage(images[0])).not.toThrow()
+    expect(() => useStore.getState().addInputImage(images[5])).not.toThrow()
+    expect(useStore.getState().inputImages).toEqual(images)
+  })
+
+  it('切换到更低上限保留全部图片，提交前阻止请求且不创建任务', async () => {
+    useStore.getState().setInputImages(images)
+    useStore.getState().setSettings({ profiles: [{ ...profile, model: 'xai/grok-imagine-image' }] })
+    expect(useStore.getState().inputImages).toEqual(images)
+    expect(await submitTask()).toEqual([])
+    expect(useStore.getState().showToast).toHaveBeenCalledWith(expect.stringContaining('最多支持 3 张'), 'error')
+    expect(callImageApi).not.toHaveBeenCalled()
+    expect(useStore.getState().tasks).toEqual([])
+    expect(useStore.getState().inputImages).toEqual(images)
+  })
+
+  it('命令行直接提交同样校验，不修改输入草稿', async () => {
+    useStore.getState().addInputImage(images[0])
+    expect(await submitTask({ input: { prompts: ['测试'], inputImages: images } })).toEqual([])
+    expect(callImageApi).not.toHaveBeenCalled()
+    expect(useStore.getState().inputImages).toEqual([images[0]])
+  })
+
+  it('重试超限任务不会覆盖已有结果', async () => {
+    const source = task({ inputImageIds: images.map((img) => img.id), outputImages: ['existing-output'] })
+    useStore.setState({ tasks: [source] })
+    await retryTask(source)
+    expect(useStore.getState().tasks).toEqual([source])
+    expect(callImageApi).not.toHaveBeenCalled()
+    expect(useStore.getState().showToast).toHaveBeenCalledWith(expect.stringContaining('最多支持 5 张'), 'error')
+  })
+
+  it('Agent 混合模式按图像配置校验，保留超限草稿', async () => {
+    const textProfile = createDefaultOpenAIProfile({ id: 'text', apiKey: 'test-key', apiMode: 'responses' })
+    useStore.setState({
+      settings: normalizeSettings({ ...DEFAULT_SETTINGS, profiles: [textProfile, profile], activeProfileId: textProfile.id, agentApiConfigMode: 'hybrid', agentTextProfileId: textProfile.id, agentImageProfileId: profile.id }),
+      appMode: 'agent', inputImages: images,
+    })
+    await submitAgentMessage()
+    expect(useStore.getState().showToast).toHaveBeenCalledWith(expect.stringContaining('最多支持 5 张'), 'error')
+    expect(useStore.getState().inputImages).toEqual(images)
+    expect(callImageApi).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('启动图片维护', () => {
+  beforeEach(async () => {
+    await clearTasks()
+    await clearImages()
+    await clearAgentConversations()
+    vi.clearAllMocks()
+    useStore.setState({
+      appMode: 'gallery', tasks: [], inputImages: [], galleryInputDraft: null,
+      agentInputDrafts: {}, agentConversations: [], activeAgentConversationId: null,
+      privacyMode: null, imageSourceUrls: {},
+    })
+  })
+
+  it('清理独立缩略图及悬空逐图信息，保留任务和对话的所有有效引用', async () => {
+    const ids = ['live', 'task-target', 'round-input', 'round-mask', 'round-target', 'message-input', 'message-mask', 'message-target']
+    for (const id of [...ids, 'orphan']) await putImage({ id, dataUrl: id })
+    await putImageThumbnail({ id: 'thumb-only', thumbnailDataUrl: 'thumbnail', thumbnailVersion: 2 })
+    await putDbTask(task({
+      outputImages: ['live'], maskTargetImageId: 'task-target',
+      actualParamsByImage: { live: { quality: 'high' }, deleted: { quality: 'low' } },
+      revisedPromptByImage: { live: 'Live', deleted: 'Deleted' },
+    }))
+    await putAgentConversation(agentConversation({
+      rounds: [{
+        id: 'round', index: 1, userMessageId: 'message', prompt: 'p',
+        inputImageIds: ['round-input'], maskImageId: 'round-mask', maskTargetImageId: 'round-target',
+        outputTaskIds: [], status: 'done', error: null, createdAt: 1, finishedAt: 2,
+      }],
+      messages: [{
+        id: 'message', role: 'user', content: 'p', roundId: 'round', createdAt: 1,
+        inputImageIds: ['message-input'], maskImageId: 'message-mask', maskTargetImageId: 'message-target',
+      }],
+    }))
+    useStore.setState({ imageSourceUrls: { live: 'live-url', orphan: 'old-url', 'thumb-only': 'thumb-url' } })
+    await initStore()
+    expect((await getAllImageIds({ includeThumbnails: true })).sort()).toEqual(ids.sort())
+    expect(await getStoredImageThumbnail('thumb-only')).toBeUndefined()
+    expect(useStore.getState().imageSourceUrls).toEqual({ live: 'live-url' })
+    expect((await getAllTasks())[0]).toMatchObject({
+      actualParamsByImage: { live: { quality: 'high' } }, revisedPromptByImage: { live: 'Live' },
+    })
+    expect(vi.mocked(getImage).mock.calls.some(([id]) => ids.includes(id))).toBe(false)
+  })
+
+  it('单张清理失败不影响输入恢复和其他清理，下次启动重试', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await putImage({ id: 'failed', dataUrl: 'failed' })
+    await putImage({ id: 'removed', dataUrl: 'removed' })
+    await putImage({ id: 'draft', dataUrl: 'draft-data' })
+    useStore.setState({ inputImages: [{ id: 'draft', dataUrl: '' }] })
+    vi.mocked(deleteDbImage).mockRejectedValueOnce(new Error('disk busy'))
+    await initStore()
+    expect(useStore.getState().inputImages).toEqual([{ id: 'draft', dataUrl: 'draft-data' }])
+    expect((await getAllImageIds()).sort()).toEqual(['draft', 'failed'])
+    await initStore()
+    expect(await getAllImageIds()).toEqual(['draft'])
+    warn.mockRestore()
+  })
+
+  it('清理过程中新增引用的图片仍然保留', async () => {
+    await putImage({ id: 'first', dataUrl: 'first' })
+    await putImage({ id: 'reused', dataUrl: 'reused' })
+    const remove = vi.mocked(deleteDbImage).getMockImplementation()!
+    vi.mocked(deleteDbImage).mockImplementationOnce(async (id) => {
+      useStore.setState({ inputImages: [{ id: 'reused', dataUrl: 'reused' }] })
+      await remove(id)
+    })
+    await initStore()
+    expect(await getAllImageIds()).toEqual(['reused'])
+  })
+
+  it('输入框和草稿共享一次图片读取', async () => {
+    await putImage({ id: 'shared-draft', dataUrl: 'shared-data' })
+    const inputImages = [{ id: 'shared-draft', dataUrl: '' }]
+    useStore.setState({
+      inputImages,
+      galleryInputDraft: { prompt: '', inputImages, maskDraft: null, maskEditorImageId: null, updatedAt: 1 },
+    })
+    await initStore()
+    expect(vi.mocked(getImage).mock.calls.filter(([id]) => id === 'shared-draft')).toHaveLength(1)
+    expect(useStore.getState().galleryInputDraft?.inputImages[0].dataUrl).toBe('shared-data')
   })
 })

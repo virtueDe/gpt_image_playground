@@ -285,15 +285,13 @@ export default function Header() {
             >
               画廊
             </button>
-            {!SUB2API_STUDIO_MODE && (
-              <button
-                type="button"
-                onClick={() => setAppMode('agent')}
-                className={`px-4 py-1.5 rounded-lg text-sm transition-colors ${appMode === 'agent' ? 'bg-white dark:bg-white/[0.12] text-gray-900 dark:text-white shadow-sm font-medium' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
-              >
-                Agent
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setAppMode('agent')}
+              className={`px-4 py-1.5 rounded-lg text-sm transition-colors ${appMode === 'agent' ? 'bg-white dark:bg-white/[0.12] text-gray-900 dark:text-white shadow-sm font-medium' : 'text-gray-500 hover:text-gray-800 dark:hover:text-gray-200'}`}
+            >
+              Agent
+            </button>
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {/* 客户端本身就是安装版，不显示 PWA 安装入口 */}
@@ -374,7 +372,7 @@ export default function Header() {
           </div>
         </div>
         {/* 这一行的高度与 index.css 的 --header-row2-height、下方占位块的第二行一致，改动尺寸时需同步 */}
-        {!SUB2API_STUDIO_MODE && <div className={`safe-area-x sm:hidden overflow-hidden transition-all duration-300 ease-in-out ${appMode === 'gallery' && scrollDirection === 'down' ? 'max-h-0 opacity-0 pb-0' : 'max-h-20 opacity-100 pb-2'}`}>
+        <div className={`safe-area-x sm:hidden overflow-hidden transition-all duration-300 ease-in-out ${appMode === 'gallery' && scrollDirection === 'down' ? 'max-h-0 opacity-0 pb-0' : 'max-h-20 opacity-100 pb-2'}`}>
           <div className="grid grid-cols-2 gap-1 rounded-xl border border-transparent bg-black/[0.04] dark:bg-white/[0.06] p-1 mx-2">
             <button
               type="button"
@@ -391,7 +389,7 @@ export default function Header() {
               Agent
             </button>
           </div>
-        </div>}
+        </div>
       </header>
       
       {/* Agent 模式下顶栏上推隐藏时的提示；停在 --safe-area-top 下方，客户端不被标题栏挡住 */}

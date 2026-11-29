@@ -6,7 +6,7 @@ description: Use when synchronizing gpt_image_playground with its upstream repos
 # GPT Image Playground Upstream Sync
 
 Update the fork through a reviewable sync branch. Preserve Studio behavior,
-the custom image, version files, and SSH deployment workflow. Upstream sync,
+the custom image, version files, and deployment workflow. Upstream sync,
 merging to `main`, and production release are separate stages.
 
 ## Source selection
@@ -27,8 +27,7 @@ merging to `main`, and production release are separate stages.
 3. Compare `src/`, `public/`, `deploy/`, `.github/workflows/`, `package.json`,
    `package-lock.json`, and release files against the selected upstream tag.
 4. Inventory fork-only behavior: Studio/sub2api model selection, profile
-   persistence, `deploy/Dockerfile`, `docker-compose.studio.yml`,
-   `remote-deploy.sh`, GHCR image naming, and SSH deployment triggers.
+   persistence, and the Studio build and deployment files reviewed in step 3.
 5. Treat version files and `public/sw.js` cache names as a coordinated change.
    Do not import upstream release metadata over the Studio version without a
    version reconciliation plan.
@@ -57,15 +56,14 @@ merging to `main`, and production release are separate stages.
 3. When release is explicitly requested, increment the Studio suffix in
    `MAJOR.MINOR.PATCH-studio.N`, update package lock, service-worker cache, and
    `RELEASE.md`, then create and push the annotated `v<version>` tag.
-4. The tag invokes the Docker workflow, which builds and pushes the project's
-   own GHCR image and deploys it to the SSH Studio target. Report image push,
-   remote container health, and `/studio/` HTTP verification separately.
+4. The tag triggers the GitHub Actions Docker workflow. Verify the image build,
+   deployment, and Studio HTTP response.
 
 ## Automation boundary
 
 Safe automation may fetch upstream, detect a newer release tag, create a sync
 branch, run checks, and open a PR. Do not configure unattended upstream merge,
-conflict resolution, version tagging, image publishing, or production SSH
+conflict resolution, version tagging, image publishing, or production
 deployment.
 
 Stop on remote divergence, missing official tag, unclear version mapping,

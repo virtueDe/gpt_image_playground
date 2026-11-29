@@ -1,15 +1,21 @@
 import { useRef, useEffect, useCallback, useState, useMemo, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { deleteFavoriteCollection, useStore, submitTask, submitAgentMessage, stopAgentResponse, stopBatchPrompts, addImageFromFile, removeMultipleTasks, taskMatchesFilterStatus, taskMatchesSearchQuery } from '../store'
-import { DEFAULT_PARAMS, MAX_INPUT_IMAGES, type TaskRecord } from '../types'
-import { getActiveAgentRounds } from '../lib/agentConversationState'
-import { getActiveApiProfile, getAgentImageApiProfile, normalizeSettings, resolveApiProfileModel, splitModelList } from '../lib/apiProfiles'
-import { getImageGenerationModel, isGeminiImageProfile, isGptImage25Model } from '../lib/imageModels'
+import { DEFAULT_PARAMS, type TaskRecord } from '../types'
+import { getInputImageLimit, getInputImageProfile } from '../lib/inputImageLimits'
+import { getAgentInputHistory } from '../lib/agentConversationState'
+import { createSettingsForApiProfile, getCustomProviderDefinition, getActiveApiProfile, getAgentImageApiProfile, getApiProfileModelGroups } from '../lib/apiProfiles'
+import { getImageModelFamily } from '../lib/imageModels'
+import { getImageSearchSupport, getImageThinkingSupport } from '../lib/imageSearch'
+import { getTopDialog } from '../lib/dialogLayers'
 import { ensureImageCached, getCachedImage } from '../lib/imageCache'
+import { toReferenceImage } from '../lib/inputImages'
 import { splitBatchPrompts } from '../lib/batchPrompts'
-import { DEFAULT_FAL_IMAGE_SIZE, getChangedParams, getOutputImageLimitForSettings, normalizeParamsForSettings } from '../lib/paramCompatibility'
+import { DEFAULT_FAL_IMAGE_SIZE, getChangedParams, getMaskDisabledReason, normalizeParamsForSettings } from '../lib/paramCompatibility'
 import { getAtImageQuery, getImageComments, getImageMentionLabel, getPromptIndexFromVisibleIndex, getPromptMentionParts, imageMentionMatches, insertImageMentionAtVisibleRange, insertTextMentionAtVisibleRange, isCursorInSelectedImageMention, stripImageMentionMarkers } from '../lib/promptImageMentions'
 import { normalizeCodexCliImageSize, normalizeImageSize } from '../lib/size'
+import { getSeedreamSize, getSeedreamSizeParams } from '../lib/imageModelParams'
+import { getImageParameterControls } from '../lib/imageParameterControls'
 import { createMaskPreviewDataUrl } from '../lib/canvasImage'
 import { getSafeBoundingClientRect } from '../lib/domRect'
 import { suppressGlobalClicks } from '../lib/clickSuppression'
@@ -31,6 +37,7 @@ import InputBatchBars from './input/inputBatchBars'
 import InputParamsPanel from './input/inputParamsPanel'
 import StudioApiBar from './StudioApiBar'
 import { SUB2API_STUDIO_MODE } from '../lib/sub2apiStudio'
+import MarkupOverlay from './input/markupOverlay'
 
 function getFavoriteCollectionTasksForBatch(collectionId: string, tasks: TaskRecord[], defaultFavoriteCollectionId: string | null) {
   const favoriteTasks = tasks.filter((task) => task.isFavorite)
@@ -121,6 +128,7 @@ export default function InputBar() {
   const defaultFavoriteCollectionId = useStore((s) => s.defaultFavoriteCollectionId)
   const agentConversations = useStore((s) => s.agentConversations)
   const activeAgentConversationId = useStore((s) => s.activeAgentConversationId)
+  const agentEditingRoundId = useStore((s) => s.agentEditingRoundId)
   const filterStatus = useStore((s) => s.filterStatus)
   const filterFavorite = useStore((s) => s.filterFavorite)
   const activeFavoriteCollectionId = useStore((s) => s.activeFavoriteCollectionId)
@@ -441,17 +449,13 @@ export default function InputBar() {
       ? getAgentImageApiProfile(settings) ?? settingsActiveProfile
       : settingsActiveProfile
   ), [appMode, settings, settingsActiveProfile])
-  const activeProfile = useMemo(() => {
-    const reusedProfile = appMode !== 'agent' && settings.reuseTaskApiProfileTemporarily && reusedTaskApiProfileId
-      ? settings.profiles.find((profile) => profile.id === reusedTaskApiProfileId)
-      : undefined
-    return reusedProfile ? resolveApiProfileModel(reusedProfile, reusedTaskApiModel ?? undefined) : currentActiveProfile
-  }, [appMode, currentActiveProfile, reusedTaskApiModel, reusedTaskApiProfileId, settings])
+  const activeProfile = useMemo(() => getInputImageProfile({ settings, appMode, reusedTaskApiProfileId, reusedTaskApiModel }), [settings, appMode, reusedTaskApiProfileId, reusedTaskApiModel])
   const isTemporarilyReusedProfile = activeProfile.id !== currentActiveProfile.id
-  const modelOptions = useMemo(() => (
-    splitModelList(settings.profiles.find((profile) => profile.id === activeProfile.id)?.model ?? activeProfile.model)
-      .map((model) => ({ label: model, value: model }))
-  ), [activeProfile.id, activeProfile.model, settings.profiles])
+  // 首页可选择其他勾选了展示在输入框模型列表中的配置；Agent 和临时复用其他配置时只列出当前配置
+  const canSwitchProfile = appMode === 'gallery' && !isTemporarilyReusedProfile
+  const visibleModelGroups = useMemo(() => (
+    getApiProfileModelGroups(settings, activeProfile.id, canSwitchProfile)
+  ), [settings, activeProfile.id, canSwitchProfile])
   const handleModelChange = useCallback((model: string) => {
     // 临时复用其他配置时只切换本次复用的模型，不改动该配置记住的选择
     if (isTemporarilyReusedProfile) {
@@ -462,19 +466,32 @@ export default function InputBar() {
       profiles: settings.profiles.map((profile) => profile.id === activeProfile.id ? { ...profile, selectedModel: model } : profile),
     })
   }, [activeProfile.id, isTemporarilyReusedProfile, setReusedTaskApiModel, setSettings, settings.profiles])
+  const handleModelPick = useCallback((profileId: string, model: string) => {
+    if (!canSwitchProfile || profileId === activeProfile.id) {
+      handleModelChange(model)
+      return
+    }
+    // 切换配置时一并记住该配置选中的模型
+    setSettings({
+      activeProfileId: profileId,
+      profiles: settings.profiles.map((profile) => profile.id === profileId ? { ...profile, selectedModel: model } : profile),
+    })
+  }, [activeProfile.id, canSwitchProfile, handleModelChange, setSettings, settings.profiles])
+  const openApiSettings = useCallback(() => {
+    setShowSettings(true, SUB2API_STUDIO_MODE && appMode === 'agent' ? 'agent' : 'api')
+  }, [appMode, setShowSettings])
   const activeAgentConversation = appMode === 'agent'
     ? agentConversations.find((conversation) => conversation.id === activeAgentConversationId) ?? null
     : null
   const activeAgentIsRunning = Boolean(activeAgentConversation?.rounds.some((round) => round.status === 'running'))
-  const effectiveSettings = useMemo(() => (
-    activeProfile.id === settingsActiveProfile.id
-      ? settings
-      : normalizeSettings({ ...settings, activeProfileId: activeProfile.id })
-  ), [activeProfile.id, settingsActiveProfile.id, settings])
-  const hasSubmitApiConfig = Boolean(activeProfile.apiKey)
+  const effectiveSettings = useMemo(() => createSettingsForApiProfile(settings, activeProfile), [settings, activeProfile])
+  const hasSubmitApiConfig = Boolean(activeProfile.apiKey && (!SUB2API_STUDIO_MODE || activeProfile.model))
   // 批量进行中暂停画廊和 Agent 的提交，需等待完成或停止后再提交
   const batchRunning = Boolean(batchProgress)
-  const canSubmit = Boolean(prompt.trim() && hasSubmitApiConfig && !activeAgentIsRunning && !batchRunning)
+  const parameterControls = getImageParameterControls(effectiveSettings, activeProfile, params, { hasInputImages: inputImages.length > 0, agent: appMode === 'agent' })
+  const maskDisabledReason = maskDraft ? getMaskDisabledReason(activeProfile, parameterControls.output.format) : undefined
+  const loadingImages = inputImages.some((img) => !img.dataUrl)
+  const canSubmit = Boolean(prompt.trim() && hasSubmitApiConfig && !activeAgentIsRunning && !batchRunning && !maskDisabledReason && !loadingImages)
   const batchEnabled = appMode === 'gallery' && settings.showBatchPrompt && settings.batchPromptEnabled
   // 批量进行中始终在画廊显示入口，以便查看进度和停止
   const showBatch = appMode === 'gallery' && (settings.showBatchPrompt || batchRunning)
@@ -483,14 +500,19 @@ export default function InputBar() {
     ? '停止生成'
     : hasSubmitApiConfig
     ? maskDraft ? '遮罩编辑' : batchEnabled ? `批量生成 ${batchPromptCount} 条` : '生成图像'
-    : '请先配置 API'
+    : SUB2API_STUDIO_MODE ? '主站模型不可用' : '请先配置 API'
   const submitTooltipText = activeAgentIsRunning
     ? '停止生成'
+    : maskDisabledReason
+    ? `${maskDisabledReason}，请移除遮罩或切换模型／格式`
     : !hasSubmitApiConfig
-    ? '尚未完成 API 配置，请在右上角设置中进行'
+    ? SUB2API_STUDIO_MODE ? '请等待模型加载，或选择可用的主站图片模型' : '尚未完成 API 配置，请在右上角设置中进行'
+    : loadingImages
+    ? '正在读取参考图'
     : appMode === 'agent'
     ? '画廊批量任务进行中，请等待完成或回到画廊停止后再提交'
     : '批量任务进行中，请等待完成或停止后再提交'
+  const showSubmitTooltip = submitHover && (activeAgentIsRunning || !hasSubmitApiConfig || batchRunning || Boolean(maskDisabledReason) || loadingImages)
   const promptPlaceholder = batchEnabled
     ? '每条提示词之间空两行分隔，可输入 @ 来指定参考图...'
     : '描述你想生成的图片，可输入 @ 来指定参考图...'
@@ -515,54 +537,43 @@ export default function InputBar() {
   }, [setPrompt])
   const activeProvider = activeProfile.provider
   const isFalProvider = activeProvider === 'fal'
-  const isGeminiModel = isGeminiImageProfile(activeProfile)
   const agentAutoImageCount = appMode === 'agent'
-  const moderationDisabled = isFalProvider
+  const moderationDisabled = Boolean(parameterControls.parameters.moderation.disabledReason)
   const transparentOutputAvailable = appMode === 'gallery'
-  const showTransparentOutputControl = transparentOutputAvailable && (params.output_format === 'png' || params.output_format === 'webp')
-  const transparentOutputEnabled = transparentOutputAvailable && showTransparentOutputControl && params.transparent_output
-  const compressionDisabled = params.output_format === 'png' || params.output_format === 'gif' || isFalProvider
-  const outputImageLimit = getOutputImageLimitForSettings(effectiveSettings)
-  const isFalTextToImage = isFalProvider && inputImages.length === 0
+  const showTransparentOutputControl = transparentOutputAvailable && !parameterControls.output.transparentReason
+  const compressionDisabled = Boolean(parameterControls.parameters.output_compression.disabledReason)
+  // 不可用的参数和格式仍然显示，置灰并说明原因
+  const disabledReasons = parameterControls.disabledReasons
+  const outputImageLimit = parameterControls.output.limit
   const nDraftValue = Number(nInput)
   const effectiveNValue = Number.isNaN(nDraftValue) ? params.n : nDraftValue
-  const streamConcurrentByN = activeProfile.provider === 'openai' && activeProfile.streamImages === true && !agentAutoImageCount && effectiveNValue > 1
+  const streamConcurrentByN = activeProfile.provider === 'openai' && !getImageModelFamily(activeProfile) && activeProfile.streamImages === true && !agentAutoImageCount && effectiveNValue > 1
   const nLimitHintText = agentAutoImageCount
     ? 'Agent 模式下数量由模型根据提示词自动决定'
-    : isFalProvider
-    ? `fal.ai 最大请求数量为 ${outputImageLimit}`
-    : `${isGeminiModel ? 'Gemini' : 'OpenAI'} 最大请求数量为 ${outputImageLimit}`
-  const displaySize = isFalTextToImage && params.size === 'auto'
-    ? DEFAULT_FAL_IMAGE_SIZE
-    : (activeProfile.codexCli ? normalizeCodexCliImageSize(params.size) : normalizeImageSize(params.size)) || DEFAULT_PARAMS.size
+    : isFalProvider && parameterControls.output.format === 'svg'
+      ? 'SVG 格式最多生成 1 张图片'
+      : `最大请求数量为 ${outputImageLimit}`
+  const imageSize = parameterControls.imageSize
+  const sizeFamily = imageSize ? imageSize.mode === 'pixels' ? null : 'custom' : getImageModelFamily(activeProfile)
+  const displaySize = sizeFamily === 'seedream'
+    ? getSeedreamSize(activeProfile, params)
+    : disabledReasons.autoSize && params.size === 'auto'
+      ? DEFAULT_FAL_IMAGE_SIZE
+      : (activeProfile.codexCli ? normalizeCodexCliImageSize(params.size) : normalizeImageSize(params.size)) || DEFAULT_PARAMS.size
+  const sizePickerCurrentSize = sizeFamily === 'seedream' ? displaySize : disabledReasons.autoSize && params.size === 'auto' ? DEFAULT_FAL_IMAGE_SIZE : params.size
 
-  const qualityOptions = isGeminiModel ? [
-    { label: '自动', value: 'auto' },
-    { label: '1K', value: 'low' },
-    { label: '2K', value: 'medium' },
-    { label: '4K', value: 'high' },
-  ] : [
-    ...(!isFalProvider ? [{ label: 'auto', value: 'auto' }] : []),
-    { label: 'low', value: 'low' },
-    { label: 'medium', value: 'medium' },
-    { label: 'high', value: 'high' },
-    ...(isGptImage25Model(getImageGenerationModel(activeProfile))
-      ? [
-          { label: 'xhigh', value: 'xhigh' },
-          { label: 'max', value: 'max' },
-        ]
-      : []),
-  ]
-  const atImageLimit = inputImages.length >= MAX_INPUT_IMAGES
-  const uploadImageTooltipText = atImageLimit ? `参考图数量已达上限（${MAX_INPUT_IMAGES} 张），无法继续添加` : '添加图片'
+  const qualityOptions = parameterControls.parameters.quality.options ?? []
+  const inputImageLimit = getInputImageLimit(activeProfile)
+  const uploadImageTooltipText = '添加图片'
   const transparentOutputHint = useHintTooltip()
   const handleTransparentOutputMenuOpenChange = useCallback((open: boolean) => {
     if (open) transparentOutputHint.hide()
   }, [transparentOutputHint.hide])
   const compressionHint = useHintTooltip({ enabled: () => compressionDisabled })
   const moderationHint = useHintTooltip({ enabled: () => moderationDisabled })
-  const sizeHint = useHintTooltip({ enabled: () => isFalTextToImage || activeProfile.codexCli })
-  const qualityHint = useHintTooltip({ enabled: () => activeProfile.codexCli || isFalProvider })
+  const complexityHint = useHintTooltip({ enabled: () => Boolean(disabledReasons.complexity) })
+  const sizeHint = useHintTooltip({ enabled: () => Boolean(disabledReasons.autoSize) || activeProfile.codexCli })
+  const qualityHint = useHintTooltip({ enabled: () => activeProfile.codexCli || Boolean(getImageModelFamily(activeProfile)) })
   const nLimitHint = useHintTooltip({ autoHideMs: 2000 })
   const streamConcurrentHint = useHintTooltip({ enabled: () => streamConcurrentByN })
   const maskTargetImage = maskDraft
@@ -575,7 +586,7 @@ export default function InputBar() {
   const visiblePrompt = stripImageMentionMarkers(prompt)
   const agentOutputImageOptions = useMemo<AtImageOption[]>(() => {
     if (!activeAgentConversation) return []
-    return getActiveAgentRounds(activeAgentConversation).flatMap((round) =>
+    return getAgentInputHistory(activeAgentConversation, agentEditingRoundId).flatMap((round) =>
       collectAgentRoundOutputImageSlots(round, tasks).flatMap((imageId, imageIndex) => {
         if (!imageId) return []
         const label = `@第${round.index}轮图${imageIndex + 1}`
@@ -588,7 +599,7 @@ export default function InputBar() {
         }
       }),
     )
-  }, [activeAgentConversation, tasks])
+  }, [activeAgentConversation, agentEditingRoundId, tasks])
   const atImageSourceCount = inputImages.length + agentOutputImageOptions.length
   const atImageQuery = isCursorInSelectedImageMention(prompt, cursorPosition)
     ? null
@@ -695,12 +706,16 @@ export default function InputBar() {
   }, [agentAutoImageCount, params.n])
 
   useEffect(() => {
-    const normalizedParams = normalizeParamsForSettings(params, effectiveSettings, { hasInputImages: inputImages.length > 0 })
+    const normalizedParams = normalizeParamsForSettings(params, effectiveSettings, { hasInputImages: inputImages.length > 0, agent: appMode === 'agent' })
+    if (appMode === 'agent') {
+      normalizedParams.n = 1
+      normalizedParams.transparent_output = false
+    }
     const patch = getChangedParams(params, normalizedParams)
     if (Object.keys(patch).length) {
       setParams(patch)
     }
-  }, [inputImages.length, params, effectiveSettings, setParams])
+  }, [appMode, inputImages.length, params, effectiveSettings, setParams])
 
   useEffect(() => () => {
     if (imageHintTimerRef.current != null) {
@@ -858,29 +873,8 @@ export default function InputBar() {
 
   const handleFiles = async (files: FileList | File[]) => {
     try {
-      const currentCount = useStore.getState().inputImages.length
-      if (currentCount >= MAX_INPUT_IMAGES) {
-        useStore.getState().showToast(
-          `参考图数量已达上限（${MAX_INPUT_IMAGES} 张），无法继续添加`,
-          'error',
-        )
-        return
-      }
-
-      const remaining = MAX_INPUT_IMAGES - currentCount
-      const accepted = Array.from(files).filter((f) => f.type.startsWith('image/'))
-      const toAdd = accepted.slice(0, remaining)
-      const discarded = accepted.length - toAdd.length
-
-      for (const file of toAdd) {
+      for (const file of Array.from(files).filter((file) => file.type.startsWith('image/'))) {
         await addImageFromFile(file)
-      }
-
-      if (discarded > 0) {
-        useStore.getState().showToast(
-          `已达上限 ${MAX_INPUT_IMAGES} 张，${discarded} 张图片被丢弃`,
-          'error',
-        )
       }
     } catch (err) {
       useStore.getState().showToast(
@@ -955,7 +949,6 @@ export default function InputBar() {
   const handlePromptPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     const text = e.clipboardData.getData('text/plain')
     if (!text) return
-    if (Array.from(e.clipboardData.items).some((item) => item.type.startsWith('image/'))) return
 
     e.preventDefault()
     insertPromptTextAtSelection(text.replace(/\r\n?/g, '\n'))
@@ -980,6 +973,7 @@ export default function InputBar() {
   // 粘贴图片
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
+      if (getTopDialog()) return
       const items = e.clipboardData?.items
       if (!items) return
       const imageFiles: File[] = []
@@ -1049,7 +1043,7 @@ export default function InputBar() {
             showToast('部分图片已不存在', 'error')
             return
           }
-          addInputImage({ id: imageId, dataUrl })
+          addInputImage(await toReferenceImage(imageId, dataUrl))
         })).then(() => {
           showToast('已上传图片', 'success')
         }).catch((err) => showToast(`上传图片失败：${err instanceof Error ? err.message : String(err)}`, 'error'))
@@ -1344,7 +1338,13 @@ export default function InputBar() {
   const renderImageThumb = (img: (typeof inputImages)[number], idx: number) => {
     const isMaskTarget = maskDraft?.targetImageId === img.id
     const commentCount = getImageComments(prompt, idx).length
-    const imageHintText = isMaskTarget ? '遮罩图必须为第一张图' : ''
+    const overLimit = idx >= inputImageLimit
+    const maskUnavailable = isMaskTarget && Boolean(maskDisabledReason)
+    const imageHintText = maskUnavailable
+      ? `${maskDisabledReason}，可点击图片，在预览中移除遮罩`
+      : overLimit
+      ? `超出当前模型的 ${inputImageLimit} 张参考图上限，请移除超限图片或切换模型后提交`
+      : isMaskTarget ? '遮罩图必须为第 1 张图' : ''
     const displaySrc = isMaskTarget && maskPreviewUrl ? maskPreviewUrl : img.dataUrl
     const isImageDragging = imageDragIndex === idx
     const isLast = idx === inputImages.length - 1
@@ -1394,6 +1394,13 @@ export default function InputBar() {
     }
 
     const handleTouchStart = (e: React.TouchEvent) => {
+      clearImageHintTimer()
+      if (imageHintText) {
+        imageHintTimerRef.current = window.setTimeout(() => {
+          showImageHint(img.id)
+          suppressImageClickRef.current = true
+        }, 450)
+      }
       if (isMaskTarget) {
         const touch = e.touches[0]
         imageTouchDragRef.current = { index: idx, startX: touch.clientX, startY: touch.clientY, moved: false }
@@ -1409,17 +1416,23 @@ export default function InputBar() {
       const touch = e.touches[0]
       const touchDrag = imageTouchDragRef.current
       if (touchDrag.index === null) return
+      const dx = Math.abs(touch.clientX - touchDrag.startX)
+      const dy = Math.abs(touch.clientY - touchDrag.startY)
+      if (dx <= 6 && dy <= 6) return
+      clearImageHintTimer()
+      // 纵向滑动交给参考图区滚动，横向起拖才调整图片顺序。
+      if (!touchDrag.moved && dy >= dx) {
+        resetImageDrag()
+        return
+      }
 
       if (isMaskTarget) {
-        if (Math.abs(touch.clientX - touchDrag.startX) > 6 || Math.abs(touch.clientY - touchDrag.startY) > 6) {
-          e.preventDefault()
-          showImageHintUntilRelease(img.id)
-        }
+        e.preventDefault()
+        showImageHintUntilRelease(img.id)
         return
       }
 
       touchDrag.moved = true
-      clearImageHintTimer()
       setImageHintId(null)
       suppressImageClickRef.current = true
       e.preventDefault()
@@ -1432,15 +1445,14 @@ export default function InputBar() {
     const handleTouchEnd = (e: React.TouchEvent) => {
       const touchDrag = imageTouchDragRef.current
       clearImageHintTimer()
+      if (suppressImageClickRef.current) e.preventDefault()
       if (touchDrag.index !== null && imageDragOverIndexRef.current !== null) {
         e.preventDefault()
         moveInputImage(touchDrag.index, imageDragOverIndexRef.current)
-        window.setTimeout(() => {
-          suppressImageClickRef.current = false
-        }, 0)
       }
       resetImageDrag()
       hideLockedImageHint()
+      window.setTimeout(() => { suppressImageClickRef.current = false }, 0)
     }
 
     const handleTouchCancel = () => {
@@ -1454,8 +1466,9 @@ export default function InputBar() {
         key={img.id}
         data-input-image-index={idx}
         className={`relative group inline-block h-[52px] w-[52px] shrink-0 self-start transition-opacity ${isImageDragging ? 'opacity-40' : ''}`}
-        style={{ touchAction: isMaskTarget ? 'auto' : 'none' }}
+        style={{ touchAction: 'pan-y' }}
         draggable={!isMobile}
+        onMouseEnter={() => { if (imageHintText) showImageHint(img.id) }}
         onMouseLeave={hideImageHint}
         onDragStart={handleDragStart}
         onDragOver={handleDragOver}
@@ -1467,6 +1480,7 @@ export default function InputBar() {
         onTouchCancel={handleTouchCancel}
         onContextMenu={(e) => {
           e.preventDefault()
+          if (isMobile && imageHintText) return
           const el = textareaRef.current
           // 按输入框最后的选区插入，选中了其他内容（包括胶囊）时直接覆盖
           const visibleLength = stripImageMentionMarkers(prompt).length
@@ -1492,8 +1506,8 @@ export default function InputBar() {
         }}
       >
         <ButtonTooltip
-          visible={imageHintId === img.id && Boolean(imageHintText) && (!isMobile || isMaskTarget)}
-          text={imageHintText}
+          visible={imageHintId === img.id && Boolean(imageHintText)}
+          text={<span className="block max-w-[min(20rem,calc(100vw-40px))] whitespace-normal">{imageHintText}</span>}
         />
         {showDropBefore && (
           <div className="absolute -left-[5px] top-0 bottom-0 w-[2px] bg-blue-500 rounded-full z-40 shadow-sm pointer-events-none" />
@@ -1502,14 +1516,14 @@ export default function InputBar() {
           <div className="absolute -right-[5px] top-0 bottom-0 w-[2px] bg-blue-500 rounded-full z-40 shadow-sm pointer-events-none" />
         )}
         <div
-          className={`relative w-[52px] h-[52px] rounded-xl overflow-hidden shadow-sm cursor-grab active:cursor-grabbing select-none ${
-            isMaskTarget || commentCount > 0
+          className={`relative w-[52px] h-[52px] rounded-xl overflow-hidden shadow-sm cursor-grab active:cursor-grabbing select-none ${overLimit || maskUnavailable ? 'grayscale opacity-40' : ''} ${
+            isMaskTarget || commentCount > 0 || img.markupImageId
               ? 'border-2 border-blue-500'
               : 'border border-gray-200 dark:border-white/[0.08]'
           }`}
           onClick={() => {
             if (suppressImageClickRef.current) return
-            setLightboxImageId(img.id, inputImages.map((i) => i.id), prompt)
+            setLightboxImageId(img.id, inputImages.map((i) => i.id), prompt, Object.fromEntries(inputImages.map((i) => [i.id, i.markupImageId])), { type: 'input' })
           }}
         >
           {displaySrc && (
@@ -1521,6 +1535,7 @@ export default function InputBar() {
               />
             </div>
           )}
+          {img.markupImageId && <MarkupOverlay key={img.markupImageId} imageId={img.markupImageId} />}
           {isMaskTarget && (
             <span className="absolute left-1 top-1 rounded bg-blue-500/90 px-1.5 py-0.5 text-[8px] leading-none text-white font-bold tracking-wider backdrop-blur-sm z-10 pointer-events-none">
               MASK
@@ -1534,7 +1549,8 @@ export default function InputBar() {
             className="absolute inset-0 w-full h-full bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center cursor-pointer z-20 focus:outline-none border-none"
             onClick={(e) => {
               e.stopPropagation()
-              setLightboxImageId(img.id, inputImages.map((i) => i.id), prompt)
+              if (suppressImageClickRef.current) return
+              setLightboxImageId(img.id, inputImages.map((i) => i.id), prompt, Object.fromEntries(inputImages.map((i) => [i.id, i.markupImageId])), { type: 'input' })
             }}
             title="查看"
             aria-label="查看参考图"
@@ -1573,15 +1589,10 @@ export default function InputBar() {
       {!mobile && <ButtonTooltip visible={attachHover && !showUploadMenu} text={uploadImageTooltipText} />}
       <button
         onClick={() => {
-          if (atImageLimit) return
           setAttachHover(false)
           setShowUploadMenu(!showUploadMenu)
         }}
-        className={`p-2.5 rounded-xl transition-all shadow-sm ${
-          atImageLimit
-            ? 'bg-gray-200 dark:bg-white/[0.04] text-gray-300 dark:text-gray-500 cursor-not-allowed'
-            : 'bg-gray-200 dark:bg-white/[0.06] hover:bg-gray-300 dark:hover:bg-white/[0.1] text-gray-500 dark:text-gray-300 hover:shadow'
-        }`}
+        className="p-2.5 rounded-xl transition-all shadow-sm bg-gray-200 dark:bg-white/[0.06] hover:bg-gray-300 dark:hover:bg-white/[0.1] text-gray-500 dark:text-gray-300 hover:shadow"
         aria-label={uploadImageTooltipText}
         aria-expanded={showUploadMenu}
       >
@@ -1672,10 +1683,18 @@ export default function InputBar() {
 
   const renderImageThumbs = () => {
     return (
-      <div ref={imagesRef} className="sm:[contain:inline-size]">
-        <div className="grid grid-cols-[repeat(auto-fill,52px)] justify-between gap-x-2 gap-y-3 mb-3">
-          {inputImages.map((img, idx) => renderImageThumb(img, idx))}
-          {renderClearAllButton()}
+      <div ref={imagesRef} className="mb-3 min-h-0 shrink-0 sm:[contain:inline-size]">
+        <div
+          className="max-h-[min(140px,25dvh)] sm:max-h-[min(204px,30dvh)] overflow-y-auto overflow-x-hidden overscroll-y-contain custom-scrollbar [scrollbar-gutter:stable]"
+          onScroll={hideImageHint}
+          role="region"
+          aria-label="参考图"
+          tabIndex={0}
+        >
+          <div className="grid grid-cols-[repeat(auto-fill,52px)] justify-between gap-x-2 gap-y-3 p-2.5">
+            {inputImages.map((img, idx) => renderImageThumb(img, idx))}
+            {renderClearAllButton()}
+          </div>
         </div>
         {touchDragPreview?.src && createPortal(
           <div
@@ -1695,17 +1714,22 @@ export default function InputBar() {
       params={params}
       setParams={setParams}
       activeProfile={activeProfile}
-      modelOptions={modelOptions}
-      onModelChange={handleModelChange}
+      imageSize={imageSize}
+      searchSupport={getImageSearchSupport(activeProfile, getCustomProviderDefinition(settings, activeProfile.provider))}
+      thinkingSupport={getImageThinkingSupport(activeProfile, getCustomProviderDefinition(settings, activeProfile.provider))}
+      modelGroups={visibleModelGroups}
+      showModelPicker={!SUB2API_STUDIO_MODE}
+      activeProfileId={activeProfile.id}
+      canSwitchProfile={canSwitchProfile}
+      onModelChange={handleModelPick}
+      onOpenSettings={openApiSettings}
       isFalProvider={isFalProvider}
-      isGeminiModel={isGeminiModel}
-      isFalTextToImage={isFalTextToImage}
       displaySize={displaySize}
       qualityOptions={qualityOptions}
+      parameterControls={parameterControls.parameters}
       selectClass={selectClass}
       transparentOutputAvailable={transparentOutputAvailable}
       showTransparentOutputControl={showTransparentOutputControl}
-      transparentOutputEnabled={transparentOutputEnabled}
       transparentOutputHint={transparentOutputHint}
       onTransparentOutputMenuOpenChange={handleTransparentOutputMenuOpenChange}
       compressionHint={compressionHint}
@@ -1715,6 +1739,9 @@ export default function InputBar() {
       commitOutputCompression={commitOutputCompression}
       moderationHint={moderationHint}
       moderationDisabled={moderationDisabled}
+      complexityHint={complexityHint}
+      disabledReasons={disabledReasons}
+      hasInputImages={inputImages.length > 0}
       agentAutoImageCount={agentAutoImageCount}
       outputImageLimit={outputImageLimit}
       nInput={nInput}
@@ -1750,17 +1777,18 @@ export default function InputBar() {
 
   return (
     <>
-      <DragUploadOverlay visible={isDragging} atImageLimit={atImageLimit} maxImages={MAX_INPUT_IMAGES} />
+      <DragUploadOverlay visible={isDragging} maxImages={inputImageLimit} />
 
       {showAddImageUrls && <AddImageUrlsModal onClose={() => setShowAddImageUrls(false)} />}
 
       {showSizePicker && (
         <SizePickerModal
-          currentSize={isFalTextToImage && params.size === 'auto' ? DEFAULT_FAL_IMAGE_SIZE : params.size}
-          onSelect={(size) => setParams({ size })}
+          currentSize={sizePickerCurrentSize}
+          onSelect={(size) => setParams(sizeFamily === 'seedream' ? getSeedreamSizeParams(size) : { size })}
           onClose={() => setShowSizePicker(false)}
-          allowAuto={!isFalTextToImage}
+          autoDisabledReason={disabledReasons.autoSize}
           codexCli={activeProfile.codexCli}
+          seedream={sizeFamily === 'seedream'}
         />
       )}
 
@@ -1809,7 +1837,7 @@ export default function InputBar() {
           {inputImages.length > 0 && (
             isMobile ? (
               <>
-                <div className={`collapse-section${mobileCollapsed ? ' collapsed' : ''}`}>
+                <div className={`collapse-section shrink-0${mobileCollapsed ? ' collapsed' : ''}`}>
                   <div className="collapse-inner">
                     {renderImageThumbs()}
                   </div>
@@ -1975,7 +2003,7 @@ export default function InputBar() {
                   onMouseEnter={() => setSubmitHover(true)}
                   onMouseLeave={() => setSubmitHover(false)}
                 >
-                  <ButtonTooltip visible={(activeAgentIsRunning || !hasSubmitApiConfig || batchRunning) && submitHover} text={submitTooltipText} />
+                  <ButtonTooltip visible={showSubmitTooltip} text={submitTooltipText} />
                   <button
                     onClick={() => activeAgentIsRunning ? stopActiveAgentResponse() : hasSubmitApiConfig ? submitCurrentMode() : setShowSettings(true)}
                     disabled={activeAgentIsRunning ? false : hasSubmitApiConfig ? !canSubmit : false}
@@ -2018,7 +2046,7 @@ export default function InputBar() {
                   onMouseEnter={() => setSubmitHover(true)}
                   onMouseLeave={() => setSubmitHover(false)}
                 >
-                  <ButtonTooltip visible={(activeAgentIsRunning || !hasSubmitApiConfig || batchRunning) && submitHover} text={submitTooltipText} />
+                  <ButtonTooltip visible={showSubmitTooltip} text={submitTooltipText} />
                   <button
                     onClick={() => activeAgentIsRunning ? stopActiveAgentResponse() : hasSubmitApiConfig ? submitCurrentMode() : setShowSettings(true)}
                     disabled={activeAgentIsRunning ? false : hasSubmitApiConfig ? !canSubmit : false}

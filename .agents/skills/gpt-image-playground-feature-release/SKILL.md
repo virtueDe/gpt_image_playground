@@ -15,7 +15,7 @@ stages.
 - Finish development: verify, commit, push the branch, and merge to `main` only
   when requested.
 - Release: only when the user explicitly requests a production release; bump
-  the version, create the tag, and push it to trigger the server deployment.
+  the version, create the tag, and push it to trigger the Studio deployment.
 
 Passing tests, merging to `main`, or pushing `main` does not authorize a
 production release tag.
@@ -62,23 +62,16 @@ full release diff. Historical entries in `RELEASE.md` remain unchanged.
 3. Create an annotated tag `v<package.json version>`. Never overwrite, delete,
    or force-update an existing tag.
 4. Push `main` and the tag. The tag triggers `.github/workflows/docker.yml`.
-5. The workflow builds this repository's own image
-   `ghcr.io/virtuede/gpt_image_playground:<version>` and deploys it to Studio
-   over SSH using the GitHub Actions deployment configuration.
-6. Verify the workflow's build and deploy jobs separately. Confirm the Studio
-   container is running with the new image and `/studio/` returns a successful
-   HTTP response.
+5. Verify the workflow's image build and deployment jobs, then confirm that
+   Studio responds successfully over HTTP.
 
-The production path is the SSH Studio deployment. GitHub Pages is manual-only
-preview infrastructure and is not evidence of a production release.
+GitHub Pages is available for manual preview.
 
-## Deployment secrets and stop conditions
+## Release checks
 
-The workflow must use repository secrets for `DEPLOY_HOST`, `DEPLOY_SSH_KEY`,
-`DEPLOY_KNOWN_HOSTS`, `GHCR_DEPLOY_USERNAME`, and `GHCR_DEPLOY_TOKEN`.
-Before tagging, verify that the GitHub Actions deployment configuration points
-to the intended Studio environment. The workflow requires `DEPLOY_HOST`.
+Before tagging, verify that the GitHub Actions deployment configuration is ready
+for Studio production.
 
 Stop on dirty ambiguous scope, diverged `main`, failed required checks, a used
-tag, missing deployment secrets, failed image push, or failed remote health
+tag, incomplete deployment configuration, failed image push, or failed Studio health
 check. Never bypass a stop with force push, skipped checks, or a reused tag.

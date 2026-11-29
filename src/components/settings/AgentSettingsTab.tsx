@@ -6,6 +6,7 @@ import {
 } from '../../types'
 import { normalizeAgentMaxToolRounds } from '../../lib/apiProfiles'
 import { isPresetAgentFieldLocked } from '../../lib/presetConfig'
+import { type StudioAgentStatus } from '../../lib/sub2apiStudio'
 import Select from '../Select'
 
 interface SelectOption {
@@ -15,6 +16,8 @@ interface SelectOption {
 
 interface AgentSettingsTabProps {
   draft: AppSettings
+  studioStatus?: StudioAgentStatus
+  onSyncStudio?: () => void
   agentMaxToolRoundsInput: string
   agentTextProfileOptions: SelectOption[]
   agentImageProfileOptions: SelectOption[]
@@ -28,6 +31,8 @@ interface AgentSettingsTabProps {
 
 export default function AgentSettingsTab({
   draft,
+  studioStatus,
+  onSyncStudio,
   agentMaxToolRoundsInput,
   agentTextProfileOptions,
   agentImageProfileOptions,
@@ -40,7 +45,20 @@ export default function AgentSettingsTab({
 }: AgentSettingsTabProps) {
   return (
     <div className="space-y-4">
-      <div className="block">
+      {studioStatus ? (
+        <div className="space-y-2 text-sm text-gray-600 dark:text-gray-300">
+          {studioStatus === 'ready' && selectedAgentTextProfile && (
+            <p>{selectedAgentTextProfile.name} · {selectedAgentTextProfile.selectedModel || selectedAgentTextProfile.model.split(',')[0]}</p>
+          )}
+          {studioStatus === 'loading' && <p>正在同步主站 Agent 分组…</p>}
+          {studioStatus === 'empty' && <p>请在主站创建绑定有可用对话模型的 OpenAI 分组的 API Key。</p>}
+          {studioStatus === 'error' && <p>主站 Agent 配置加载失败，请重试。</p>}
+          <div className="flex gap-4">
+            <a href="/keys" target="_blank" rel="noreferrer" className="text-blue-600 dark:text-blue-400">管理主站 API Key</a>
+            <button type="button" onClick={onSyncStudio} disabled={studioStatus === 'loading'} className="text-blue-600 disabled:opacity-50 dark:text-blue-400">重新同步</button>
+          </div>
+        </div>
+      ) : <div className="block">
         <div className="mb-1 flex items-center justify-between gap-3">
           <span className="block text-sm text-gray-600 dark:text-gray-300">使用独立的 API 配置</span>
           <div className="w-20 shrink-0">
@@ -64,9 +82,9 @@ export default function AgentSettingsTab({
           <div>原生：使用原生的 Responses API 配置，由模型调用 <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-[10px] dark:bg-white/[0.06]">image_generation</code> 工具生成图片。</div>
           <div>混合：使用非原生的混合 API 配置，由文本模型调用自定义工具，请求图像模型生成图像，解决部分服务商/模型不支持 <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-[10px] dark:bg-white/[0.06]">image_generation</code> 工具的问题。</div>
         </div>
-      </div>
+      </div>}
 
-      {draft.agentApiConfigMode !== 'off' && (
+      {!studioStatus && draft.agentApiConfigMode !== 'off' && (
         <>
           <div className="block">
             <div className="mb-1 flex items-center justify-between gap-3">
@@ -121,9 +139,10 @@ export default function AgentSettingsTab({
           )}
         </>
       )}
-      <label className="block">
+      <div className="block">
         <span className="mb-1.5 block text-sm text-gray-600 dark:text-gray-300">最大工具调用轮数</span>
         <input
+          aria-label="最大工具调用轮数"
           value={agentMaxToolRoundsInput}
           onChange={(e) => setAgentMaxToolRoundsInput(e.target.value)}
           onBlur={commitAgentMaxToolRounds}
@@ -135,7 +154,7 @@ export default function AgentSettingsTab({
         <div data-selectable-text className="mt-1.5 text-xs leading-relaxed text-gray-500 dark:text-gray-500">
           默认 15。用于限制 Agent 连续调用工具时的最大轮数，防止无限循环。
         </div>
-      </label>
+      </div>
       <div className="block">
         <div className="mb-1 flex items-center justify-between gap-3">
           <span className="block text-sm text-gray-600 dark:text-gray-300">网络搜索</span>

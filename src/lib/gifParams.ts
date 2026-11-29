@@ -1,8 +1,8 @@
-import { DEFAULT_PARAMS, type TaskParams } from '../types'
+import { DEFAULT_PARAMS, GIF_FRAME_COUNT_RANGE, GIF_FRAME_DURATION_RANGE, type TaskParams } from '../types'
 
 export const GIF_PARAM_LIMITS = {
-  frame_count: { min: 2, max: 64 },
-  frame_duration_ms: { min: 20, max: 2000 },
+  frame_count: GIF_FRAME_COUNT_RANGE,
+  frame_duration_ms: GIF_FRAME_DURATION_RANGE,
 }
 
 export function normalizeGifParams(params: { frame_count?: unknown; frame_duration_ms?: unknown }) {

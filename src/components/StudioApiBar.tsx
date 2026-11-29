@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store'
-import { isSub2APIStudioProfile } from '../lib/sub2apiStudio'
+import { isSub2APIStudioProfile, loadStudioModels } from '../lib/sub2apiStudio'
 import Select from './Select'
 
 export default function StudioApiBar() {
@@ -16,6 +16,7 @@ export default function StudioApiBar() {
     if (!activeProfile?.apiKey || !activeProfile.baseUrl) {
       setModels([])
       setModelsError('')
+      setModelsLoading(false)
       return
     }
     const controller = new AbortController()
@@ -26,18 +27,9 @@ export default function StudioApiBar() {
     setSettings({ profiles: useStore.getState().settings.profiles.map((profile) => profile.id === activeProfile.id
       ? { ...profile, model: '', selectedModel: previousModel }
       : profile) })
-    const modelsUrl = `${activeProfile.baseUrl.replace(/\/+$/, '').replace(/\/v1(?:beta)?$/, '')}/v1/models`
-    fetch(modelsUrl, {
-      headers: { Accept: 'application/json', Authorization: `Bearer ${activeProfile.apiKey}` },
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const payload = await response.json() as { data?: Array<{ id?: string }> }
+    loadStudioModels(activeProfile.baseUrl, activeProfile.apiKey, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))
+      .then((nextModels) => {
         if (controller.signal.aborted) return
-        const nextModels = Array.isArray(payload.data)
-          ? [...new Set(payload.data.flatMap((item) => typeof item.id === 'string' && item.id.trim() ? [item.id.trim()] : []))]
-          : []
         setModels(nextModels)
         setSettings({
           profiles: useStore.getState().settings.profiles.map((profile) => {
@@ -75,7 +67,17 @@ export default function StudioApiBar() {
           <span className="mb-1 block text-xs text-gray-400 dark:text-gray-500">主站 API Key</span>
           <Select
             value={settings.activeProfileId}
-            onChange={(activeProfileId) => setSettings({ activeProfileId: String(activeProfileId) })}
+            onChange={(value) => {
+              const activeProfileId = String(value)
+              if (activeProfileId === activeProfile?.id) return
+              setSettings({
+                activeProfileId,
+                agentImageProfileId: activeProfileId,
+                profiles: settings.profiles.map((profile) => profile.id === activeProfileId
+                  ? { ...profile, selectedModel: profile.selectedModel || profile.model, model: '' }
+                  : profile),
+              })
+            }}
             options={profiles.map((profile) => ({ label: profile.name, value: profile.id }))}
             className="h-10 rounded-xl border border-gray-200/70 bg-white/70 px-3 text-sm text-gray-700 shadow-sm dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-gray-200"
             showValueTooltips

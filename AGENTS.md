@@ -21,6 +21,8 @@
 
 - 测试使用 Vitest，已有多个 `*.test.ts` 文件。
 - 不要新增 lint/formatter 配置文件，除非明确要求。
+- 测试在本地运行，不添加 push 或 PR 触发的 CI 测试工作流。
+- 换行遵循 `.gitattributes`：通常使用 LF，PowerShell 脚本使用 CRLF。Rust 使用 `cargo fmt`。
 
 ## 代码风格（强制）
 
@@ -159,6 +161,19 @@ else params = baseParams
   - 对不会发生的情况的辩解，或已删除代码的去向。
 - 涉及实测数据的取舍（例如某个供应商接口的兼容处理、超时或并发数的取值），注释只写结论和关键数字，不写测试经过。
 
+## 界面与文案
+
+- 文案简短、书面、自然，同一概念使用同一名称，保留常见专业术语。引导优先放在占位符或示例中。
+- README、发布说明和界面文案只写功能及必要配置，避免长篇解释、内部实现和免责声明。
+- 简短单句通知、空状态、状态行和气泡提示省略末尾句号；多句文本、弹窗正文和设置描述保留句号。
+- 界面入口使用「设置 → 高级」这类格式；GitHub 模板中加粗入口使用 `<b>「设置 → 高级」</b>`。
+- 提示使用 `ViewportTooltip` 等已有气泡组件，不使用原生 `title`。设置说明直接放在标签下，描述数值时使用“此值”。
+- 数字输入越界时显示气泡，失焦恢复已保存值。
+- 弹窗正文分成短段落；内容增长时用 `scrollbar-gutter: stable` 避免布局跳动。
+- 沿用 SVG 图标、紧凑对齐的列、统一按钮颜色和卡片布局，短标签避免无意义的省略号。
+- 错误提示保持中性，简洁说明情况和解决办法。
+- AI 品牌图标使用 lobe-icons 技能，优先复用现有 SVG 图标并保留许可说明。
+
 ## 发布版本升级
 
 - 准备新版本时，先检查当前分支相对远端的全部未推送提交和未提交修改，再据此编写 `RELEASE.md`。
@@ -186,12 +201,10 @@ else params = baseParams
 
 ### Studio 生产发布
 
-- Studio 生产部署通过 GitHub Actions 执行。工作流从 GitHub Actions Secrets 读取目标主机，缺少 `DEPLOY_HOST` 时终止部署。
 - 版本使用 `MAJOR.MINOR.PATCH-studio.N`，同一基础版本的 Studio 发布递增 `N`，例如 `0.7.8-studio.3` -> `0.7.8-studio.4`。
-- 正式发布必须从干净且已同步的 `main` 创建带注释标签 `v<package.json version>`。推送标签后，`.github/workflows/docker.yml` 构建本项目自己的 `ghcr.io/virtuede/gpt_image_playground:<version>` 镜像，并通过 SSH 更新 Studio 容器。
-- GitHub Pages 仅作为手动预览渠道，不属于 Studio 生产发布；不得把 Pages Action 的成功或失败当作服务器部署结果。
-- 发布前确认 GitHub Actions Secrets 中已配置 `DEPLOY_HOST`、`DEPLOY_SSH_KEY`、`DEPLOY_KNOWN_HOSTS`、`GHCR_DEPLOY_USERNAME` 和 `GHCR_DEPLOY_TOKEN`，并核对工作流的部署配置是否指向预期的生产环境。
-- 生产发布完成后，分别核验 GHCR 镜像标签、服务器容器镜像与运行状态、`/studio/` HTTP 响应；推送标签成功不等于部署成功。
+- 正式发布必须从干净且已同步的 `main` 创建带注释标签 `v<package.json version>`。推送标签会触发 GitHub Actions 的 `.github/workflows/docker.yml`，构建并发布 Studio。
+- GitHub Pages 仅用于手动预览。
+- 发布后核验工作流的镜像构建和部署结果，并检查 Studio 页面能否访问。
 
 ## 架构约束
 
