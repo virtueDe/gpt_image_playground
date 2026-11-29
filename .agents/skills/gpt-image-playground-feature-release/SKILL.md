@@ -63,11 +63,11 @@ full release diff. Historical entries in `RELEASE.md` remain unchanged.
    or force-update an existing tag.
 4. Push `main` and the tag. The tag triggers `.github/workflows/docker.yml`.
 5. The workflow builds this repository's own image
-   `ghcr.io/virtuede/gpt_image_playground:<version>` and deploys it over SSH to
-   `deploy@108.186.198.20:/opt/proxy/studio` using the `studio` Compose service.
-6. Verify the workflow's build and deploy jobs separately. Confirm the remote
-   `sub2api-studio` container uses the new image, is running, and `/studio/`
-   returns a successful HTTP response.
+   `ghcr.io/virtuede/gpt_image_playground:<version>` and deploys it to Studio
+   over SSH using the GitHub Actions deployment configuration.
+6. Verify the workflow's build and deploy jobs separately. Confirm the Studio
+   container is running with the new image and `/studio/` returns a successful
+   HTTP response.
 
 The production path is the SSH Studio deployment. GitHub Pages is manual-only
 preview infrastructure and is not evidence of a production release.
@@ -75,9 +75,9 @@ preview infrastructure and is not evidence of a production release.
 ## Deployment secrets and stop conditions
 
 The workflow must use repository secrets for `DEPLOY_HOST`, `DEPLOY_SSH_KEY`,
-`DEPLOY_KNOWN_HOSTS`, `GHCR_DEPLOY_USERNAME`, and `GHCR_DEPLOY_TOKEN`. The
-expected target is `deploy@108.186.198.20:/opt/proxy/studio`; stop if the actual
-target differs or required secrets are missing. `DEPLOY_HOST` has no fallback.
+`DEPLOY_KNOWN_HOSTS`, `GHCR_DEPLOY_USERNAME`, and `GHCR_DEPLOY_TOKEN`.
+Before tagging, verify that the GitHub Actions deployment configuration points
+to the intended Studio environment. The workflow requires `DEPLOY_HOST`.
 
 Stop on dirty ambiguous scope, diverged `main`, failed required checks, a used
 tag, missing deployment secrets, failed image push, or failed remote health
