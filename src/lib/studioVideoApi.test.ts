@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildStudioVideoRequest, createStudioVideo, getStudioVideoModel, loadStudioVideoContent, queryStudioVideo } from './studioVideoApi'
+import { buildStudioVideoRequest, createStudioVideo, getStudioVideoModel, loadStudioVideoContent, queryStudioVideo, StudioVideoHttpError } from './studioVideoApi'
 import { getStudioVideoReferenceKind, removeStudioVideoMention } from './studioVideoReferences'
 
 const first = new File(['first'], 'first.png', { type: 'image/png' })
@@ -12,6 +12,75 @@ const signal = new AbortController().signal
 afterEach(() => vi.restoreAllMocks())
 
 describe('Studio video', () => {
+  it('第 64 组先上传本地参考素材，再使用 JSON 提交视频', async () => {
+    const remote = 'https://example.com/existing.png'
+    const urls = ['https://storage.example/first.png', 'https://storage.example/clip.mp4', 'https://storage.example/beat.mp3']
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    for (const url of urls) fetchMock.mockResolvedValueOnce(Response.json({ url }, { status: 201 }))
+    fetchMock.mockResolvedValueOnce(Response.json({ id: 'video_sdj' }))
+
+    const id = await createStudioVideo('test-key', {
+      ...input, model: 'sd-2.0-fast', groupId: 64, audio: false, first: undefined, last: undefined,
+      references: { image: [remote, first], video: [video], audio: [audio] },
+    }, signal)
+
+    expect(id).toBe('video_sdj')
+    expect(fetchMock.mock.calls.map(([path, options]) => [path, new Headers(options?.headers).get('Authorization')])).toEqual([
+      ['/v1/studio/video-assets', 'Bearer test-key'], ['/v1/studio/video-assets', 'Bearer test-key'],
+      ['/v1/studio/video-assets', 'Bearer test-key'], ['/v1/videos', 'Bearer test-key'],
+    ])
+    expect(fetchMock.mock.calls.slice(0, 3).map(([, options]) => options?.body)).toEqual([first, video, audio])
+    expect(new Headers(fetchMock.mock.calls[3][1]?.headers).get('Content-Type')).toBe('application/json')
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toMatchObject({
+      model: 'sd-2.0-fast', duration: 5, generate_audio: false,
+      referenceImages: [remote, urls[0]], referenceVideos: [urls[1]], referenceAudios: [urls[2]],
+    })
+  })
+
+  it('第 64 组同时支持本地首帧和公网尾帧', async () => {
+    const firstUrl = 'https://storage.example/frame.png'
+    const lastUrl = 'https://example.com/last.webp'
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ url: firstUrl }))
+      .mockResolvedValueOnce(Response.json({ id: 'video_sdj_frames' }))
+
+    await createStudioVideo('test-key', { ...input, model: 'sd-2.5', groupId: 64, last: lastUrl }, signal)
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0][1]?.body).toBe(first)
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject({ first_image: firstUrl, last_image: lastUrl })
+  })
+
+  it('素材上传失败时停止提交并显示错误', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json({ error: { message: '素材存储暂不可用' } }, { status: 503 }))
+
+    const request = createStudioVideo('test-key', { ...input, model: 'sd-2.0', groupId: 64 }, signal)
+    await expect(request).rejects.toThrow('素材存储暂不可用')
+    await expect(request).rejects.not.toBeInstanceOf(StudioVideoHttpError)
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/v1/studio/video-assets'])
+  })
+
+  it('用分组 ID 决定是否上传本地素材', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ id: 'video_other' }))
+    await createStudioVideo('test-key', { ...input, model: 'sd-2.0-fast', groupId: 63 }, signal)
+    const link = 'https://example.com/existing.webp'
+    await createStudioVideo('test-key', { ...input, model: 'sd-2.0-fast', groupId: 64, first: link, last: undefined }, signal)
+    await createStudioVideo('test-key', { ...input, model: 'sd-2.0-fast', groupId: 64, first: undefined, last: undefined }, signal)
+
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/v1/videos', '/v1/videos', '/v1/videos'])
+    expect(fetchMock.mock.calls[0][1]?.body).toBeInstanceOf(FormData)
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject({ first_image: link })
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({ duration: 5 })
+  })
+
+  it('生成参数有误时不上传素材', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+    await expect(createStudioVideo('test-key', { ...input, model: 'sd-2.0-fast', groupId: 64, seconds: 0 }, signal))
+      .rejects.toThrow('请选择当前模型支持的时长、画幅和分辨率')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
   it('按各供应商协议编码首尾帧、时长和画幅', async () => {
     const kling = await buildStudioVideoRequest(input)
     expect(JSON.parse(String(kling))).toEqual({
@@ -69,7 +138,7 @@ describe('Studio video', () => {
     expect(frames.has('generate_audio')).toBe(false)
     expect(frames.get('first_image')).toEqual(first)
     expect(getStudioVideoModel(request.model, request.groupId)?.audio).toBe(false)
-    const otherGroup = await buildStudioVideoRequest({ ...request, groupId: 64 }) as FormData
+    const otherGroup = await buildStudioVideoRequest({ ...request, groupId: 65 }) as FormData
     expect(otherGroup.get('generate_audio')).toBe('true')
   })
 

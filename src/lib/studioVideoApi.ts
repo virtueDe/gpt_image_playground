@@ -1,5 +1,5 @@
 import { blobToDataUrl } from './dataUrl'
-import { formatStudioVideoPrompt, getStudioVideoReferenceSourceError, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind, type StudioVideoReferences, type StudioVideoReferenceSource } from './studioVideoReferences'
+import { formatStudioVideoPrompt, getStudioVideoReferenceKind, getStudioVideoReferenceSourceError, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind, type StudioVideoReferences, type StudioVideoReferenceSource } from './studioVideoReferences'
 
 const KLING_MODELS: Readonly<Record<string, { seconds: number[]; audio?: boolean; needsFirst?: boolean; last?: boolean; referenceSeconds?: number[] }>> = {
   'kling-v2.1': { seconds: [5, 10], audio: true, needsFirst: true },
@@ -11,6 +11,7 @@ const KLING_MODELS: Readonly<Record<string, { seconds: number[]; audio?: boolean
 
 const KLING_SIZES: Record<string, string> = { '16:9': '1280x720', '9:16': '720x1280', '1:1': '720x720' }
 const SEEDANCE_PER_REQUEST_GROUP_ID = 63
+const SDJ_GROUP_ID = 64
 
 interface StudioVideoModel {
   family: 'kling' | 'veo' | 'omni' | 'seedance'
@@ -111,7 +112,7 @@ function studioVideoSourceUrl(source: StudioVideoReferenceSource) {
   return typeof source === 'string' ? source.trim() : blobToDataUrl(source)
 }
 
-export async function buildStudioVideoRequest(input: StudioVideoInput) {
+export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAsset?: (file: File) => Promise<string>) {
   const options = getStudioVideoModel(input.model, input.groupId)
   if (!options) throw new Error('请选择支持的视频模型')
   const { first, last } = input
@@ -169,6 +170,22 @@ export async function buildStudioVideoRequest(input: StudioVideoInput) {
     const fieldsByKind = options.seedancePerRequest
       ? { image: 'images', video: 'videos', audio: 'audios' }
       : { image: 'referenceImages', video: 'referenceVideos', audio: 'referenceAudios' }
+    if (input.groupId === SDJ_GROUP_ID) {
+      const toUrl = (source: StudioVideoReferenceSource) => {
+        if (typeof source === 'string') return source.trim()
+        if (!uploadAsset) throw new Error('请先上传 SDJ 视频素材')
+        return uploadAsset(source)
+      }
+      const media: Record<string, string | string[]> = {}
+      if (firstFrame) media.first_image = await toUrl(firstFrame)
+      if (last) media.last_image = await toUrl(last)
+      for (const kind of STUDIO_VIDEO_REFERENCE_KINDS) {
+        const urls: string[] = []
+        for (const source of references[kind] ?? []) urls.push(await toUrl(source))
+        if (urls.length) media[fieldsByKind[kind]] = urls
+      }
+      return JSON.stringify({ ...params, ...media })
+    }
     const hasLinks = Object.values(references).some((sources) => sources?.some((source) => typeof source === 'string'))
     if (hasReferences && (options.seedancePerRequest || hasLinks)) {
       const media = await Promise.all(STUDIO_VIDEO_REFERENCE_KINDS.map(async (kind) => {
@@ -245,7 +262,24 @@ function videoError(payload: VideoResponse | null) {
 }
 
 export async function createStudioVideo(key: string, input: StudioVideoInput, signal: AbortSignal) {
-  const body = await buildStudioVideoRequest(input)
+  const body = await buildStudioVideoRequest(input, async (file) => {
+    const contentType = getStudioVideoReferenceKind(file) === 'audio' && /\.m4a$/i.test(file.name) ? 'audio/mp4' : file.type
+    const response = await fetch('/v1/studio/video-assets', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, ...(contentType ? { 'Content-Type': contentType } : {}) },
+      body: file,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
+    }).catch((error: unknown) => {
+      signal.throwIfAborted()
+      throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? '素材上传超时' : '素材上传失败，请检查网络后重试')
+    })
+    const payload = await response.json().catch(() => null) as VideoResponse | null
+    if (!response.ok) throw new Error(videoError(payload) || `素材上传失败（HTTP ${response.status}）`)
+    if (typeof payload?.url !== 'string' || getStudioVideoReferenceSourceError('image', payload.url)) {
+      throw new Error('主站未返回有效的素材链接')
+    }
+    return payload.url.trim()
+  })
   const response = await fetch('/v1/videos', {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}) },
