@@ -1,19 +1,22 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { useStudioVideoConfig } from '../hooks/useStudioVideoConfig'
 import { useStudioVideoTasks } from '../hooks/useStudioVideoTasks'
 import { saveFile } from '../lib/saveFile'
 import { getStudioVideoModel, getStudioVideoReferenceError, getStudioVideoSeconds, isStudioVideoTaskId } from '../lib/studioVideoApi'
-import { formatStudioVideoPrompt, getStudioVideoReferenceFileError, getStudioVideoReferenceKind, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReference, type StudioVideoReferences } from '../lib/studioVideoReferences'
+import { formatStudioVideoPrompt, getStudioVideoReferenceKind, getStudioVideoReferenceSourceError, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReference, type StudioVideoReferences, type StudioVideoReferenceSource } from '../lib/studioVideoReferences'
 import Select from './Select'
 import StudioGroupModelPicker from './StudioGroupModelPicker'
-import { VideoPromptInput, VideoReferenceUpload } from './StudioVideoReferenceInput'
+import { VideoLinkInput, VideoPromptInput, VideoReferenceUpload } from './StudioVideoReferenceInput'
 
 const FIELD = 'w-full rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-700 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-gray-200'
 const SECONDARY = 'text-sm font-medium text-blue-600 hover:underline dark:text-blue-400'
 const STATUS_LABELS = { submitting: '正在提交', queued: '等待生成', running: '生成中', unknown: '正在确认任务状态', loading: '正在读取成片', completed: '已完成', failed: '生成失败', paused: '查询暂停' }
 
-function FrameUpload({ label, file, onChange }: { label: string; file?: File; onChange: (file?: File) => void }) {
+function FrameUpload({ label, source, onChange }: { label: string; source?: StudioVideoReferenceSource; onChange: (source?: StudioVideoReferenceSource) => boolean }) {
   const [preview, setPreview] = useState('')
+  const [linkOpen, setLinkOpen] = useState(false)
+  const linkId = useId()
+  const file = typeof source === 'string' ? undefined : source
   useEffect(() => {
     if (!file) {
       setPreview('')
@@ -25,20 +28,27 @@ function FrameUpload({ label, file, onChange }: { label: string; file?: File; on
   }, [file])
 
   return (
-    <div className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-dashed border-gray-300 px-3 py-2 dark:border-white/[0.14]">
-      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded focus-within:outline focus-within:outline-2 focus-within:outline-blue-500">
-        {file && preview && <img src={preview} alt="" className="h-9 w-12 shrink-0 rounded object-cover" />}
-        <span className="min-w-0">
-          <span className="block text-sm font-medium">{label}</span>
-          <span className="block truncate text-xs text-gray-500">{file?.name ?? '上传图片'}</span>
-        </span>
-        <input type="file" aria-label={label} accept={STUDIO_VIDEO_REFERENCE_TYPES.image.accept} className="sr-only" onChange={(event) => {
-          const next = event.currentTarget.files?.[0]
-          if (next) onChange(next)
-          event.currentTarget.value = ''
-        }} />
-      </label>
-      {file && <button type="button" onClick={() => onChange()} className={SECONDARY}>移除</button>}
+    <div className="min-w-0 rounded-xl border border-dashed border-gray-300 px-3 py-2 dark:border-white/[0.14]">
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded focus-within:outline focus-within:outline-2 focus-within:outline-blue-500">
+          {file && preview && <img src={preview} alt="" className="h-9 w-12 shrink-0 rounded object-cover" />}
+          <span className="min-w-0">
+            <span className="block text-sm font-medium">{label}</span>
+            <span className="block truncate text-xs text-gray-500">{typeof source === 'string' ? source : source?.name ?? '上传图片'}</span>
+          </span>
+          <input type="file" aria-label={label} accept={STUDIO_VIDEO_REFERENCE_TYPES.image.accept} className="sr-only" onChange={(event) => {
+            const next = event.currentTarget.files?.[0]
+            if (next && onChange(next)) setLinkOpen(false)
+            event.currentTarget.value = ''
+          }} />
+        </label>
+        <button type="button" aria-label={`添加${label}链接`} aria-expanded={linkOpen} aria-controls={linkOpen ? linkId : undefined}
+          onClick={() => setLinkOpen(!linkOpen)} className="shrink-0 text-xs font-medium text-blue-600 dark:text-blue-400">添加链接</button>
+        {source && <button type="button" aria-label={`移除${label}`} onClick={() => onChange()} className={`shrink-0 ${SECONDARY}`}>移除</button>}
+      </div>
+      {linkOpen && <div id={linkId} className="mt-2 text-sm">
+        <VideoLinkInput label={`${label}链接`} onAdd={(link) => { if (onChange(link)) setLinkOpen(false) }} />
+      </div>}
     </div>
   )
 }
@@ -55,8 +65,8 @@ function VideoComposer({ config, submit, submitting }: {
   const [ratioChoice, setRatio] = useState('16:9')
   const [resolutionChoice, setResolution] = useState('720p')
   const [audio, setAudio] = useState(false)
-  const [first, setFirst] = useState<File>()
-  const [last, setLast] = useState<File>()
+  const [first, setFirst] = useState<StudioVideoReferenceSource>()
+  const [last, setLast] = useState<StudioVideoReferenceSource>()
   const [frameMode, setFrameMode] = useState(false)
   const [references, setReferences] = useState<StudioVideoReference[]>([])
   const [mediaError, setMediaError] = useState('')
@@ -80,8 +90,8 @@ function VideoComposer({ config, submit, submitting }: {
   const firstFrame = options.first && !usingReferences ? first : undefined
   const lastFrame = options.last && firstFrame ? last : undefined
   const mentions = usingReferences ? items : [
-    ...(firstFrame ? [{ label: '@首帧', name: firstFrame.name }] : []),
-    ...(lastFrame ? [{ label: '@尾帧', name: lastFrame.name }] : []),
+    ...(firstFrame ? [{ label: '@首帧', name: typeof firstFrame === 'string' ? firstFrame : firstFrame.name }] : []),
+    ...(lastFrame ? [{ label: '@尾帧', name: typeof lastFrame === 'string' ? lastFrame : lastFrame.name }] : []),
   ]
   const motion = options.referenceMode === 'motion'
   const firstReference = options.referenceMode === 'first_frame'
@@ -90,11 +100,12 @@ function VideoComposer({ config, submit, submitting }: {
   const ratios = options.family === 'omni' && seconds > 10 ? ['9:16'] : options.ratios
   const ratio = ratios.includes(ratioChoice) ? ratioChoice : (ratios[0] ?? ratioChoice)
   const resolution = options.resolutions.includes(resolutionChoice) ? resolutionChoice : options.resolutions[0]
-  const uploadFrame = (file: File | undefined, setFrame: (file?: File) => void) => {
-    const error = file ? getStudioVideoReferenceFileError('image', file) : ''
+  const updateFrame = (source: StudioVideoReferenceSource | undefined, setFrame: (source?: StudioVideoReferenceSource) => void) => {
+    const error = source === undefined ? '' : getStudioVideoReferenceSourceError('image', source)
     setMediaError(error)
-    if (error) return
-    setFrame(file)
+    if (error) return false
+    setFrame(source)
+    return true
   }
   const uploadReferences = (files: File[]) => {
     const next = [...references]
@@ -121,12 +132,13 @@ function VideoComposer({ config, submit, submitting }: {
   const cannotSubmit = !prompt.trim() || submitting || Boolean(referenceError)
     || (options.needsFirst && !firstFrame && !currentReferences.image?.length)
     || (motion && (!currentReferences.image?.length || !currentReferences.video?.length))
-  const supportedReferences = STUDIO_VIDEO_REFERENCE_KINDS.filter((kind) => options.referenceLimits[kind]).map((kind) => {
+  const referenceKinds = STUDIO_VIDEO_REFERENCE_KINDS.filter((kind) => options.referenceLimits[kind])
+  const supportedReferences = referenceKinds.map((kind) => {
     const limit = options.referenceLimits[kind]
     return `${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${Number.isFinite(limit) ? `（最多 ${limit} 个）` : ''}`
   }).join('、')
-  const referenceHint = motion ? '上传一张角色图片和一段 2.5–13 秒的 MP4 或 WebM 动作视频'
-    : firstReference ? `可上传一张图片作为首帧${options.needsFirst ? '（必填）' : ''}`
+  const referenceHint = motion ? '添加一张角色图片和一段 2.5–13 秒的 MP4 或 WebM 动作视频'
+    : firstReference ? `添加一张图片作为首帧${options.needsFirst ? '（必填）' : ''}`
       : `当前模型支持${supportedReferences}`
 
   return (
@@ -150,14 +162,14 @@ function VideoComposer({ config, submit, submitting }: {
         ))}
       </div>}
       {usingReferences ? (
-        <VideoReferenceUpload items={items} hint={referenceHint} onAdd={uploadReferences}
-          onAddLink={options.referenceUrls ? (kind, link) => {
+        <VideoReferenceUpload items={items} hint={referenceHint} kinds={referenceKinds} onAdd={uploadReferences}
+          onAddLink={(kind, link) => {
             const error = getStudioVideoReferenceError(options, kind, (currentReferences[kind]?.length ?? 0) + 1, link)
             setMediaError(error)
             if (error) return false
             setReferences((current) => [...current, { kind, source: link }])
             return true
-          } : undefined}
+          }}
           onRemove={(index) => {
             const item = items[index]
             setReferences(references.filter((_, position) => position !== index))
@@ -165,20 +177,20 @@ function VideoComposer({ config, submit, submitting }: {
             setMediaError('')
           }} />
       ) : options.first && (
-        <div className="grid grid-cols-2 gap-3">
-          <FrameUpload label={options.needsFirst ? '首帧（必填）' : '首帧'} file={firstFrame}
-            onChange={(file) => uploadFrame(file, (next) => {
+        <div className="grid gap-3 sm:grid-cols-2">
+          <FrameUpload label={options.needsFirst ? '首帧（必填）' : '首帧'} source={firstFrame}
+            onChange={(source) => updateFrame(source, (next) => {
               setFirst(next)
               if (!next) {
                 setLast(undefined)
                 setPrompt((value) => value.replace(/[@＠](?:首帧|尾帧)/g, ''))
               }
             })} />
-          {options.last && firstFrame && <FrameUpload label="尾帧" file={lastFrame} onChange={(file) => uploadFrame(file, (next) => {
+          {options.last && firstFrame && <FrameUpload label="尾帧" source={lastFrame} onChange={(source) => updateFrame(source, (next) => {
             setLast(next)
             if (!next) setPrompt((value) => value.replace(/[@＠]尾帧/g, ''))
           })} />}
-          {options.last && !firstFrame && <div className="flex items-center rounded-xl border border-dashed border-gray-200 px-3 text-xs text-gray-500 dark:border-white/[0.10]">上传首帧后可添加尾帧</div>}
+          {options.last && !firstFrame && <div className="flex items-center rounded-xl border border-dashed border-gray-200 px-3 py-2 text-xs text-gray-500 dark:border-white/[0.10]">添加首帧后可添加尾帧</div>}
         </div>
       )}
       {mediaError && <p role="alert" className="text-sm text-red-500">{mediaError}</p>}

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { STUDIO_VIDEO_REFERENCE_ACCEPT, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind } from '../lib/studioVideoReferences'
+import { STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind } from '../lib/studioVideoReferences'
 
 export function VideoPromptInput({ value, onChange, mentions, className }: {
   value: string
@@ -80,57 +80,59 @@ export function VideoPromptInput({ value, onChange, mentions, className }: {
   )
 }
 
-export function VideoReferenceUpload({ items, hint, onAdd, onAddLink, onRemove }: {
+export function VideoLinkInput({ label, onAdd }: { label: string; onAdd: (url: string) => void }) {
+  const [link, setLink] = useState('')
+  return <div className="flex min-w-0 flex-1 items-center gap-2">
+    <input aria-label={label} type="text" inputMode="url" value={link} placeholder="https://…"
+      onChange={(event) => setLink(event.currentTarget.value)}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+          event.preventDefault()
+          onAdd(link.trim())
+        }
+      }}
+      className="w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-white/[0.14] dark:bg-gray-900" />
+    <button type="button" onClick={() => onAdd(link.trim())} className="shrink-0 rounded-lg px-1 py-1.5 text-blue-600 dark:text-blue-400">添加</button>
+  </div>
+}
+
+export function VideoReferenceUpload({ items, hint, kinds, onAdd, onAddLink, onRemove }: {
   items: { label: string; name: string }[]
   hint: string
+  kinds: StudioVideoReferenceKind[]
   onAdd: (files: File[]) => void
-  onAddLink?: (kind: StudioVideoReferenceKind, link: string) => boolean
+  onAddLink: (kind: StudioVideoReferenceKind, link: string) => boolean
   onRemove: (index: number) => void
 }) {
   const hintId = useId()
   const linkId = useId()
   const [linkOpen, setLinkOpen] = useState(false)
-  const [linkKind, setLinkKind] = useState<StudioVideoReferenceKind>('image')
-  const [link, setLink] = useState('')
-  const addLink = () => {
-    if (onAddLink?.(linkKind, link.trim())) {
-      setLink('')
-      setLinkOpen(false)
-    }
-  }
+  const [kindChoice, setLinkKind] = useState<StudioVideoReferenceKind>('image')
+  const linkKind = kinds.includes(kindChoice) ? kindChoice : kinds[0]
   return (
     <div className="min-w-0 rounded-xl border border-dashed border-gray-300 px-3 py-2 dark:border-white/[0.14]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm font-medium">参考素材{items.length > 0 && <span className="ml-2 text-xs font-normal text-gray-500">{items.length} 个</span>}</span>
         <div className="flex items-center gap-3 text-xs font-medium text-blue-600 dark:text-blue-400">
           <label className="cursor-pointer rounded focus-within:outline focus-within:outline-2 focus-within:outline-blue-500">
-            {onAddLink ? '上传文件' : '上传'}
-            <input type="file" aria-label="上传参考素材" aria-describedby={hintId} className="sr-only" accept={STUDIO_VIDEO_REFERENCE_ACCEPT} multiple
+            上传文件
+            <input type="file" aria-label="上传参考素材" aria-describedby={hintId} className="sr-only" accept={kinds.map((kind) => STUDIO_VIDEO_REFERENCE_TYPES[kind].accept).join(',')} multiple
               onChange={(event) => {
                 onAdd(Array.from(event.currentTarget.files ?? []))
                 event.currentTarget.value = ''
               }} />
           </label>
-          {onAddLink && <button type="button" aria-expanded={linkOpen} aria-controls={linkId} onClick={() => setLinkOpen(!linkOpen)}>添加链接</button>}
+          <button type="button" aria-expanded={linkOpen} aria-controls={linkOpen ? linkId : undefined} onClick={() => setLinkOpen(!linkOpen)}>添加链接</button>
         </div>
       </div>
       <p id={hintId} className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{hint}</p>
-      {onAddLink && linkOpen && <div id={linkId} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-        <select aria-label="链接素材类型" value={linkKind}
+      {linkOpen && <div id={linkId} className="mt-2 flex items-center gap-2 text-sm">
+        {kinds.length > 1 && <select aria-label="链接素材类型" value={linkKind}
           onChange={(event) => setLinkKind(event.currentTarget.value as StudioVideoReferenceKind)}
           className="rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-white/[0.14] dark:bg-gray-900">
-          {STUDIO_VIDEO_REFERENCE_KINDS.map((kind) => <option key={kind} value={kind}>{STUDIO_VIDEO_REFERENCE_TYPES[kind].label}</option>)}
-        </select>
-        <input aria-label="参考素材链接" type="text" inputMode="url" value={link} placeholder="https://…"
-          onChange={(event) => setLink(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              addLink()
-            }
-          }}
-          className="min-w-32 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-white/[0.14] dark:bg-gray-900" />
-        <button type="button" onClick={addLink} className="rounded-lg px-2 py-1.5 text-blue-600 dark:text-blue-400">添加</button>
+          {kinds.map((kind) => <option key={kind} value={kind}>{STUDIO_VIDEO_REFERENCE_TYPES[kind].label}</option>)}
+        </select>}
+        <VideoLinkInput label="参考素材链接" onAdd={(link) => { if (onAddLink(linkKind, link)) setLinkOpen(false) }} />
       </div>}
       {items.length > 0 && <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto">
         {items.map(({ name, label }, index) => (

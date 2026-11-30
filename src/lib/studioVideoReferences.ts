@@ -10,8 +10,6 @@ export type StudioVideoReferences = Partial<Record<StudioVideoReferenceKind, Stu
 export type StudioVideoReference = { kind: StudioVideoReferenceKind; source: StudioVideoReferenceSource }
 
 export const STUDIO_VIDEO_REFERENCE_KINDS = Object.keys(STUDIO_VIDEO_REFERENCE_TYPES) as StudioVideoReferenceKind[]
-export const STUDIO_VIDEO_REFERENCE_ACCEPT = STUDIO_VIDEO_REFERENCE_KINDS.map((kind) => STUDIO_VIDEO_REFERENCE_TYPES[kind].accept).join(',')
-
 const MENTION = /[@＠](?:(图片|视频|音频)(\d+)|(首帧|尾帧))/g
 
 export function getStudioVideoReferenceKind(file: File) {
@@ -29,15 +27,27 @@ export function getStudioVideoReferenceFileError(kind: StudioVideoReferenceKind,
   return ''
 }
 
-export function formatStudioVideoPrompt(prompt: string, references: StudioVideoReferences, first?: File, last?: File, referenceIsFirstFrame = false) {
+export function getStudioVideoReferenceSourceError(kind: StudioVideoReferenceKind, source: StudioVideoReferenceSource) {
+  if (typeof source !== 'string') return getStudioVideoReferenceFileError(kind, source)
+  const link = source.trim()
+  try {
+    const url = new URL(link)
+    if (/^https?:\/\/[^/]/i.test(link) && !/[\s\\]/.test(link) && !url.username && !url.password) return ''
+  } catch {
+    // URL 无法解析时，使用与协议不匹配相同的提示。
+  }
+  return '请输入有效的 HTTP 或 HTTPS 素材链接'
+}
+
+export function formatStudioVideoPrompt(prompt: string, references: StudioVideoReferences, first?: StudioVideoReferenceSource, last?: StudioVideoReferenceSource, referenceIsFirstFrame = false) {
   return prompt.replace(MENTION, (mention, label: string | undefined, rawNumber: string | undefined, frame: string | undefined) => {
     if (frame) {
-      if (!(frame === '首帧' ? first : last)) throw new Error(`请上传${mention}指定的素材，或移除这处引用`)
+      if (!(frame === '首帧' ? first : last)) throw new Error(`请添加${mention}指定的素材，或移除这处引用`)
       return frame === '首帧' ? 'first_frame（首帧图片）' : 'last_frame（尾帧图片）'
     }
     const kind = STUDIO_VIDEO_REFERENCE_KINDS.find((item) => STUDIO_VIDEO_REFERENCE_TYPES[item].label === label)!
     const number = Number(rawNumber)
-    if (!references[kind]?.[number - 1]) throw new Error(`请上传${mention}指定的素材，或移除这处引用`)
+    if (!references[kind]?.[number - 1]) throw new Error(`请添加${mention}指定的素材，或移除这处引用`)
     if (kind === 'image' && number === 1 && referenceIsFirstFrame) return 'first_frame（首帧参考图片）'
     return `${kind}_${number}（第${number}${kind === 'image' ? '张' : '段'}参考${label}）`
   }).trim()

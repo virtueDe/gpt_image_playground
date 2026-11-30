@@ -93,6 +93,77 @@ describe('Studio video', () => {
     })).rejects.toThrow('最多支持 10 个参考音频')
   })
 
+  it('Seedance 按秒保留图片、视频、音频链接及混合素材的顺序', async () => {
+    const request = {
+      ...input, model: 'sdtj-2.5-720p', groupName: '【sendance】特价2.0/2.5 - 按秒计费',
+      first: undefined, last: undefined, prompt: '参考@图片2和@视频1',
+    }
+    const body = await buildStudioVideoRequest({
+      ...request, references: {
+        image: [first, '  https://example.com/image?token=a%2Fb  '],
+        video: ['https://example.com/clip.mp4'], audio: ['https://example.com/beat.mp3'],
+      },
+    })
+    expect(JSON.parse(String(body))).toMatchObject({
+      prompt: '参考image_2（第2张参考图片）和video_1（第1段参考视频）',
+      generate_audio: true,
+      referenceImages: ['data:image/png;base64,Zmlyc3Q=', 'https://example.com/image?token=a%2Fb'],
+      referenceVideos: ['https://example.com/clip.mp4'],
+      referenceAudios: ['https://example.com/beat.mp3'],
+    })
+  })
+
+  it.each([
+    ['kling-v2.1', 5, 'input_reference'],
+    ['veo-3.1-quality', 8, 'reference_images'],
+  ])('%s 接受网络首帧', async (model, seconds, field) => {
+    const url = 'https://example.com/first.png'
+    const body = await buildStudioVideoRequest({
+      ...input, model, seconds, first: undefined, last: undefined,
+      prompt: '使用@图片1', references: { image: [url] },
+    })
+    expect(JSON.parse(String(body))).toMatchObject({
+      prompt: '使用first_frame（首帧参考图片）',
+      [field]: field === 'reference_images' ? [{ url, role: 'first_frame' }] : url,
+    })
+  })
+
+  it.each(['kling-v4.0', 'veo-3.1-fast', 'sdtj-2.0-720p', 'seedance2.5'])('%s 接受首尾帧链接和本地文件混用', async (model) => {
+    const url = 'https://example.com/first.png'
+    const lastUrl = 'data:image/webp;base64,bGFzdA=='
+    const body = await buildStudioVideoRequest({
+      ...input, model, prompt: '从@首帧过渡到@尾帧', first: url, seconds: model.startsWith('veo') ? 8 : 5,
+    })
+    const frames = model.startsWith('kling') ? { input_reference: url, last_frame_image: lastUrl }
+      : model.startsWith('veo') ? { reference_images: [{ url, role: 'first_frame' }, { url: lastUrl, role: 'last_frame' }] }
+        : { first_image: url, last_image: lastUrl }
+    expect(JSON.parse(String(body))).toMatchObject({ prompt: '从first_frame（首帧图片）过渡到last_frame（尾帧图片）', ...frames })
+  })
+
+  it.each(['kling-v4.0-flash', 'veo-3.1-lite', 'omni-1.2-flash'])('%s 按素材顺序提交网络图片和本地图片', async (model) => {
+    const url = 'https://example.com/image'
+    const kling = model.startsWith('kling')
+    const body = await buildStudioVideoRequest({
+      ...input, model, seconds: kling ? 11 : 8, first: undefined, last: undefined, audio: false,
+      references: { image: [url, first] },
+    })
+    expect(JSON.parse(String(body))).toMatchObject({
+      reference_images: [url, 'data:image/png;base64,Zmlyc3Q='],
+      ...(kling ? { seconds: '11', ratio: '16:9', audio: true } : {}),
+    })
+  })
+
+  it('Kling 动作控制允许网络动作视频及本地角色图', async () => {
+    const url = 'https://example.com/clip.mp4'
+    const body = await buildStudioVideoRequest({
+      ...input, model: 'kling-v2.6-motion-control', first: undefined, last: undefined,
+      references: { image: [first], video: [url] },
+    })
+    expect(JSON.parse(String(body))).toMatchObject({
+      input_reference: 'data:image/png;base64,Zmlyc3Q=', reference_video: url, orientation: 'FULL', keep_sound: true,
+    })
+  })
+
   it('按模型拒绝不受支持的时长和尾帧', async () => {
     await expect(buildStudioVideoRequest({ ...input, model: 'veo-3.1-fast' })).rejects.toThrow('时长')
     await expect(buildStudioVideoRequest({ ...input, seconds: 31 })).rejects.toThrow('时长')
