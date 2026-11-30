@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildStudioVideoRequest, createStudioVideo, loadStudioVideoContent, queryStudioVideo } from './studioVideoApi'
+import { removeStudioVideoMention } from './studioVideoReferences'
 
 const first = new File(['first'], 'first.png', { type: 'image/png' })
 const last = new File(['last'], 'last.webp', { type: 'image/webp' })
+const video = new File(['video'], 'clip.mp4', { type: 'video/mp4' })
+const audio = new File(['audio'], 'beat.mp3', { type: 'audio/mpeg' })
 const input = { model: 'kling-v4.0', prompt: '镜头推进', seconds: 5, ratio: '16:9', resolution: '720p', audio: true, first, last }
 const signal = new AbortController().signal
 
@@ -43,6 +46,36 @@ describe('Studio video', () => {
     await expect(buildStudioVideoRequest({ ...input, first: undefined })).rejects.toThrow('尾帧')
     await expect(buildStudioVideoRequest({ ...input, model: 'kling-v2.1', first: undefined, last: undefined })).rejects.toThrow('首帧')
     await expect(buildStudioVideoRequest({ ...input, model: 'omni-1.2-flash', seconds: 15, last: undefined })).rejects.toThrow('竖屏')
+  })
+
+  it('按上传顺序提交 Seedance 的本地图片、视频和音频，并在提示词中标明素材', async () => {
+    const body = await buildStudioVideoRequest({
+      ...input, model: 'seedance2.0', first: undefined, last: undefined, prompt: '让@图片2跟随＠视频1的动作，使用@音频1',
+      references: { image: [first, last], video: [video], audio: [audio] },
+    }) as FormData
+    expect(body.getAll('referenceImages')).toEqual([first, last])
+    expect(body.getAll('referenceVideos')).toEqual([video])
+    expect(body.getAll('referenceAudios')).toEqual([audio])
+    expect(body.get('prompt')).toBe('让image_2（第2张参考图片）跟随video_1（第1段参考视频）的动作，使用audio_1（第1段参考音频）')
+    expect(body.has('first_image')).toBe(false)
+  })
+
+  it('Kling 多图使用固定时长和音频，Google 多图以无首尾帧角色的数组提交', async () => {
+    const refs = { ...input, first: undefined, last: undefined, prompt: '让@图片1动起来', references: { image: [first, last] } }
+    const kling = await buildStudioVideoRequest({ ...refs, seconds: 6, audio: false }) as FormData
+    expect(kling.getAll('reference_images[]')).toEqual([first, last])
+    expect(kling.get('seconds')).toBe('6')
+    expect(kling.get('audio')).toBe('true')
+    const google = await buildStudioVideoRequest({ ...refs, model: 'veo-3.1-lite', seconds: 8 })
+    expect(JSON.parse(String(google)).reference_images).toEqual(['data:image/png;base64,Zmlyc3Q=', 'data:image/webp;base64,bGFzdA=='])
+  })
+
+  it('拒绝悬空引用、冲突模式和当前模型不支持的素材', async () => {
+    await expect(buildStudioVideoRequest({ ...input, prompt: '使用@图片1' })).rejects.toThrow('@图片1')
+    await expect(buildStudioVideoRequest({ ...input, prompt: '使用@图片0' })).rejects.toThrow('@图片0')
+    await expect(buildStudioVideoRequest({ ...input, references: { image: [first] } })).rejects.toThrow('分开使用')
+    await expect(buildStudioVideoRequest({ ...input, first: undefined, last: undefined, references: { audio: [audio] } })).rejects.toThrow('不支持参考音频')
+    expect(removeStudioVideoMention('使用@图片1、@图片2和@音频1', 'image', 1)).toBe('使用、@图片1和@音频1')
   })
 
   it('用 409 返回的任务 ID 继续查询原任务并读取成片', async () => {

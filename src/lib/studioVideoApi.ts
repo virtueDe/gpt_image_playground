@@ -1,44 +1,56 @@
 import { blobToDataUrl } from './dataUrl'
+import { formatStudioVideoPrompt, getStudioVideoReferenceFileError, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind, type StudioVideoReferences } from './studioVideoReferences'
 
-const KLING_MODELS = {
+const KLING_MODELS: Readonly<Record<string, { seconds: number[]; audio?: boolean; needsFirst?: boolean; last?: boolean; referenceSeconds?: number[] }>> = {
   'kling-v2.1': { seconds: [5, 10], audio: true, needsFirst: true },
   'kling-v2.6': { seconds: [5, 10] },
   'kling-v3.0': { seconds: [10], last: true },
-  'kling-v4.0': { seconds: [5], last: true, audio: true },
-  'kling-v4.0-flash': { seconds: [5, 10], audio: true },
-} satisfies Record<string, { seconds: number[]; audio?: boolean; needsFirst?: boolean; last?: boolean }>
+  'kling-v4.0': { seconds: [5], last: true, audio: true, referenceSeconds: [6] },
+  'kling-v4.0-flash': { seconds: [5, 10], audio: true, referenceSeconds: [11] },
+}
 
 const KLING_SIZES: Record<string, string> = { '16:9': '1280x720', '9:16': '720x1280', '1:1': '720x720' }
 
-export function getStudioVideoModel(id: string) {
+interface StudioVideoModel {
+  family: 'kling' | 'veo' | 'omni' | 'seedance'
+  seconds: number[]
+  ratios: string[]
+  resolutions: string[]
+  first: boolean
+  last: boolean
+  needsFirst: boolean
+  audio: boolean
+  referenceLimits?: Partial<Record<StudioVideoReferenceKind, number>>
+  referenceSeconds?: number[]
+}
+
+export function getStudioVideoModel(id: string): StudioVideoModel | null {
   const model = id.toLowerCase()
-  const kling = Object.prototype.hasOwnProperty.call(KLING_MODELS, model) ? KLING_MODELS[model as keyof typeof KLING_MODELS] : undefined
+  const kling = Object.prototype.hasOwnProperty.call(KLING_MODELS, model) ? KLING_MODELS[model] : undefined
   if (kling) return {
     family: 'kling' as const, seconds: kling.seconds, ratios: Object.keys(KLING_SIZES), resolutions: ['720p'],
-    last: 'last' in kling, needsFirst: 'needsFirst' in kling, audio: 'audio' in kling,
+    first: true, last: kling.last ?? false, needsFirst: kling.needsFirst ?? false, audio: kling.audio ?? false,
+    ...(kling.referenceSeconds ? { referenceLimits: { image: 10 }, referenceSeconds: kling.referenceSeconds } : {}),
   }
   if (/^veo-3\.1-(?:lite|fast|quality)$/.test(model)) return {
     family: 'veo' as const, seconds: [8], ratios: ['16:9', '9:16'], resolutions: ['720p', '1080p'],
-    last: true, needsFirst: false, audio: false,
+    first: true, last: true, needsFirst: false, audio: false,
+    referenceLimits: model === 'veo-3.1-quality' ? undefined : { image: 7 },
   }
   if (/^omni-1\.[12]-flash$/.test(model)) return {
     family: 'omni' as const, seconds: model === 'omni-1.2-flash' ? Array.from({ length: 13 }, (_, i) => i + 3) : [4, 6, 8, 10],
-    ratios: ['16:9', '9:16'], resolutions: ['720p'], last: false, needsFirst: false, audio: false,
+    ratios: ['16:9', '9:16'], resolutions: ['720p'], first: false, last: false, needsFirst: false, audio: false,
+    referenceLimits: { image: 7 },
   }
   const seedanceTier = /^sdtj-2\.[05]-(480p|720p|1080p|4k)$/.exec(model)?.[1]
   if (seedanceTier || /^seedance2\.[05]$/.test(model)) return {
     family: 'seedance' as const, seconds: Array.from({ length: 12 }, (_, i) => i + 4),
     ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '4:5', '5:4', '21:9', '9:21', 'adaptive'],
     resolutions: seedanceTier ? [seedanceTier === '4k' ? '4K' : seedanceTier] : ['480p', '720p', '1080p', '2160p'],
-    last: true, needsFirst: false, audio: true,
+    first: true, last: true, needsFirst: false, audio: true,
+    referenceLimits: { image: 9, video: 10, audio: Infinity },
   }
   return null
-}
-
-export const VIDEO_FRAME_TYPES = 'image/png,image/jpeg,image/webp,image/gif'
-
-export function isStudioVideoFrame(file: File) {
-  return VIDEO_FRAME_TYPES.split(',').includes(file.type) && file.size > 0 && file.size <= 20 * 1024 * 1024
 }
 
 export function isStudioVideoTaskId(id: string) {
@@ -54,49 +66,82 @@ export interface StudioVideoInput {
   audio: boolean
   first?: File
   last?: File
+  references?: StudioVideoReferences
 }
 
 export async function buildStudioVideoRequest(input: StudioVideoInput) {
   const options = getStudioVideoModel(input.model)
   if (!options) throw new Error('请选择支持的视频模型')
-  const prompt = input.prompt.trim()
+  const { first, last } = input
+  // Omni 的单张普通参考图也接受既有的 first 参数。
+  const omniImage = options.family === 'omni' && !input.references && !last ? first : undefined
+  const firstFrame = omniImage ? undefined : first
+  const references = input.references ?? (omniImage ? { image: [omniImage] } : {})
+  const hasReferences = STUDIO_VIDEO_REFERENCE_KINDS.some((kind) => references[kind]?.length)
+  const prompt = formatStudioVideoPrompt(input.prompt, references, firstFrame, last)
   if (!prompt) throw new Error('请输入视频提示词')
-  if (!options.seconds.includes(input.seconds) || !options.ratios.includes(input.ratio) || !options.resolutions.includes(input.resolution)) {
+  if (hasReferences && firstFrame) throw new Error('首尾帧和参考素材需要分开使用')
+  if (last && (!options.last || !firstFrame)) throw new Error('尾帧需要与首帧一起上传，并使用支持首尾帧的模型')
+  if (firstFrame && !options.first) throw new Error('当前模型不支持首帧')
+  if (options.needsFirst && !firstFrame) throw new Error('当前模型需要上传首帧')
+  for (const file of [firstFrame, last]) {
+    if (!file) continue
+    const error = getStudioVideoReferenceFileError('image', file)
+    if (error) throw new Error(error)
+  }
+  for (const kind of STUDIO_VIDEO_REFERENCE_KINDS) {
+    const files = references[kind]
+    if (!files?.length) continue
+    const limit = options.referenceLimits?.[kind]
+    const label = STUDIO_VIDEO_REFERENCE_TYPES[kind].label
+    if (!limit) throw new Error(`当前模型不支持参考${label}`)
+    if (files.length > limit) throw new Error(`参考${label}最多可上传 ${limit} 个文件`)
+    for (const file of files) {
+      const error = getStudioVideoReferenceFileError(kind, file)
+      if (error) throw new Error(error)
+    }
+  }
+  const seconds = (hasReferences && options.referenceSeconds) || options.seconds
+  if (!seconds.includes(input.seconds) || !options.ratios.includes(input.ratio) || !options.resolutions.includes(input.resolution)) {
     throw new Error('请选择当前模型支持的时长、画幅和分辨率')
   }
   if (options.family === 'omni' && input.seconds > 10 && input.ratio !== '9:16') throw new Error('超过 10 秒的 Omni 视频仅支持竖屏')
-  if (input.last && (!options.last || !input.first)) throw new Error('尾帧需要与首帧一起上传，并使用支持首尾帧的模型')
-  if (options.needsFirst && !input.first) throw new Error('当前模型需要上传首帧')
-  for (const file of [input.first, input.last]) {
-    if (file && !isStudioVideoFrame(file)) {
-      throw new Error('请上传不超过 20 MB 的 PNG、JPEG、WebP 或 GIF 图片')
-    }
-  }
 
   const fields = { model: input.model, prompt }
   if (options.family === 'seedance') {
     const params = { ...fields, duration: input.seconds, ratio: input.ratio, resolution: input.resolution, generate_audio: input.audio }
-    if (!input.first) return JSON.stringify(params)
+    if (!firstFrame && !hasReferences) return JSON.stringify(params)
     const body = new FormData()
     for (const [name, value] of Object.entries(params)) body.set(name, String(value))
-    body.set('first_image', input.first)
-    if (input.last) body.set('last_image', input.last)
+    if (firstFrame) body.set('first_image', firstFrame)
+    if (last) body.set('last_image', last)
+    for (const [kind, name] of [['image', 'referenceImages'], ['video', 'referenceVideos'], ['audio', 'referenceAudios']] as const) {
+      for (const file of references[kind] ?? []) body.append(name, file)
+    }
     return body
   }
 
-  const [first, last] = await Promise.all([input.first && blobToDataUrl(input.first), input.last && blobToDataUrl(input.last)])
+  if (options.family === 'kling' && hasReferences) {
+    const body = new FormData()
+    for (const [name, value] of Object.entries({ ...fields, seconds: input.seconds, ratio: input.ratio, resolution: input.resolution, audio: true })) {
+      body.set(name, String(value))
+    }
+    for (const file of references.image ?? []) body.append('reference_images[]', file)
+    return body
+  }
+
+  const [firstUrl, lastUrl] = await Promise.all([firstFrame && blobToDataUrl(firstFrame), last && blobToDataUrl(last)])
   if (options.family === 'kling') return JSON.stringify({
     ...fields, seconds: String(input.seconds), size: KLING_SIZES[input.ratio],
     ...(options.audio ? { audio: input.audio } : {}),
-    ...(first ? { input_reference: first } : {}),
-    ...(last ? { last_frame_image: last } : {}),
+    ...(firstUrl ? { input_reference: firstUrl } : {}),
+    ...(lastUrl ? { last_frame_image: lastUrl } : {}),
   })
+  const images = firstUrl ? [{ url: firstUrl, role: 'first_frame' }, ...(lastUrl ? [{ url: lastUrl, role: 'last_frame' }] : [])]
+    : await Promise.all((references.image ?? []).map((file) => blobToDataUrl(file)))
   return JSON.stringify({
     ...fields, duration: input.seconds, aspect_ratio: input.ratio, resolution: input.resolution,
-    ...(first ? { reference_images: options.family === 'omni' ? [first] : [
-      { url: first, role: 'first_frame' },
-      ...(last ? [{ url: last, role: 'last_frame' }] : []),
-    ] } : {}),
+    ...(images.length ? { reference_images: images } : {}),
   })
 }
 

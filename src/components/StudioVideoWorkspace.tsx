@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react'
 import type { useStudioVideoConfig } from '../hooks/useStudioVideoConfig'
 import { useStudioVideoTasks } from '../hooks/useStudioVideoTasks'
 import { saveFile } from '../lib/saveFile'
-import { getStudioVideoModel, isStudioVideoFrame, isStudioVideoTaskId, VIDEO_FRAME_TYPES } from '../lib/studioVideoApi'
+import { getStudioVideoModel, isStudioVideoTaskId } from '../lib/studioVideoApi'
+import { formatStudioVideoPrompt, getStudioVideoReferenceFileError, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind, type StudioVideoReferences } from '../lib/studioVideoReferences'
 import Select from './Select'
 import StudioGroupModelPicker from './StudioGroupModelPicker'
+import { VideoPromptInput, VideoReferenceUpload } from './StudioVideoReferenceInput'
 
 const FIELD = 'w-full rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-700 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-gray-200'
 const SECONDARY = 'text-sm font-medium text-blue-600 hover:underline dark:text-blue-400'
@@ -30,7 +32,7 @@ function FrameUpload({ label, file, onChange }: { label: string; file?: File; on
           <span className="block text-sm font-medium">{label}</span>
           <span className="block truncate text-xs text-gray-500">{file?.name ?? '上传图片'}</span>
         </span>
-        <input type="file" aria-label={label} accept={VIDEO_FRAME_TYPES} className="sr-only" onChange={(event) => {
+        <input type="file" aria-label={label} accept={STUDIO_VIDEO_REFERENCE_TYPES.image.accept} className="sr-only" onChange={(event) => {
           const next = event.currentTarget.files?.[0]
           if (next) onChange(next)
           event.currentTarget.value = ''
@@ -54,41 +56,109 @@ function VideoComposer({ config, submit, submitting }: {
   const [audio, setAudio] = useState(false)
   const [first, setFirst] = useState<File>()
   const [last, setLast] = useState<File>()
-  const [frameError, setFrameError] = useState('')
+  const [referenceMode, setReferenceMode] = useState(false)
+  const [references, setReferences] = useState<StudioVideoReferences>({})
+  const [mediaError, setMediaError] = useState('')
   const key = config.selectedKey
   if (!options || !key) return null
 
-  const seconds = options.seconds.includes(secondsChoice) ? secondsChoice : options.seconds[0]
+  const referenceKinds = STUDIO_VIDEO_REFERENCE_KINDS.filter((kind) => options.referenceLimits?.[kind])
+  const usingReferences = referenceKinds.length > 0 && (referenceMode || !options.first)
+  const currentReferences: StudioVideoReferences = usingReferences ? Object.fromEntries(referenceKinds.map((kind) => [kind, references[kind] ?? []])) : {}
+  const firstFrame = options.first && !usingReferences ? first : undefined
+  const lastFrame = options.last && firstFrame ? last : undefined
+  const mentions = usingReferences ? referenceKinds.flatMap((kind) => (currentReferences[kind] ?? []).map((file, index) => ({
+    label: `@${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${index + 1}`, file,
+  }))) : [
+    ...(firstFrame ? [{ label: '@首帧', file: firstFrame }] : []),
+    ...(lastFrame ? [{ label: '@尾帧', file: lastFrame }] : []),
+  ]
+  const hasReferences = referenceKinds.some((kind) => currentReferences[kind]?.length)
+  const secondsOptions = (hasReferences && options.referenceSeconds) || options.seconds
+  const seconds = secondsOptions.includes(secondsChoice) ? secondsChoice : secondsOptions[0]
   const ratios = options.family === 'omni' && seconds > 10 ? ['9:16'] : options.ratios
   const ratio = ratios.includes(ratioChoice) ? ratioChoice : ratios[0]
   const resolution = options.resolutions.includes(resolutionChoice) ? resolutionChoice : options.resolutions[0]
-  const upload = (file: File | undefined, setFrame: (file?: File) => void) => {
-    if (file && !isStudioVideoFrame(file)) {
-      setFrameError('请上传不超过 20 MB 的 PNG、JPEG、WebP 或 GIF 图片')
-      return
-    }
-    setFrameError('')
+  const uploadFrame = (file: File | undefined, setFrame: (file?: File) => void) => {
+    const error = file ? getStudioVideoReferenceFileError('image', file) : ''
+    setMediaError(error)
+    if (error) return
     setFrame(file)
   }
+  const uploadReferences = (kind: StudioVideoReferenceKind, files: File[], limit: number) => {
+    const previous = references[kind] ?? []
+    const next = [...previous]
+    let error = ''
+    for (const file of files) {
+      const fileError = getStudioVideoReferenceFileError(kind, file)
+      if (fileError) {
+        error ||= `${file.name}：${fileError}`
+        continue
+      }
+      if (next.length >= limit) {
+        error ||= `参考${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}最多可上传 ${limit} 个文件`
+        break
+      }
+      next.push(file)
+    }
+    setReferences({ ...references, [kind]: next })
+    setMediaError(error)
+  }
+  const klingReferences = hasReferences && options.family === 'kling'
+  const cannotSubmit = !prompt.trim() || submitting || (options.needsFirst && !firstFrame)
 
   return (
     <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault()
-      if (!prompt.trim() || submitting || (options.needsFirst && !first)) return
-      submit(key, { model: config.model, prompt, seconds, ratio, resolution, audio: options.audio && audio, first, last: options.last ? last : undefined })
+      if (cannotSubmit) return
+      try {
+        formatStudioVideoPrompt(prompt, currentReferences, firstFrame, lastFrame)
+      } catch (error) {
+        setMediaError(error instanceof Error ? error.message : String(error))
+        return
+      }
+      setMediaError('')
+      submit(key, { model: config.model, prompt, seconds, ratio, resolution, audio: options.audio && (audio || klingReferences), first: firstFrame, last: lastFrame, references: currentReferences })
     }}>
-      <textarea aria-label="视频提示词" placeholder="描述主体、动作和镜头…" rows={3} required value={prompt}
-        onChange={(event) => setPrompt(event.target.value)} className={`${FIELD} resize-y py-2.5`} />
-      <div className="grid grid-cols-2 gap-3">
-        <FrameUpload label={options.family === 'omni' ? '参考图' : options.needsFirst ? '首帧（必填）' : '首帧'} file={first}
-          onChange={(file) => upload(file, (next) => { setFirst(next); if (!next) setLast(undefined) })} />
-        {options.last && first && <FrameUpload label="尾帧" file={last} onChange={(file) => upload(file, setLast)} />}
-        {options.last && !first && <div className="flex items-center rounded-xl border border-dashed border-gray-200 px-3 text-xs text-gray-500 dark:border-white/[0.10]">上传首帧后可添加尾帧</div>}
-      </div>
-      {frameError && <p role="alert" className="text-sm text-red-500">{frameError}</p>}
+      <VideoPromptInput value={prompt} onChange={(value) => { setPrompt(value); setMediaError('') }} mentions={mentions} className={`${FIELD} resize-y py-2.5`} />
+      {options.first && referenceKinds.length > 0 && <div role="group" aria-label="视频素材模式" className="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs font-medium dark:bg-white/[0.06]">
+        {['首尾帧', '参考素材'].map((label, index) => (
+          <button key={label} type="button" aria-pressed={usingReferences === Boolean(index)} onClick={() => { setReferenceMode(Boolean(index)); setMediaError('') }}
+            className={`rounded-md px-3 py-1.5 ${usingReferences === Boolean(index) ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-800 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400'}`}>{label}</button>
+        ))}
+      </div>}
+      {usingReferences ? (
+        <div className="grid gap-2 sm:grid-cols-3">
+          {referenceKinds.map((kind) => (
+            <VideoReferenceUpload key={kind} kind={kind} files={currentReferences[kind] ?? []} limit={options.referenceLimits![kind]!}
+              onAdd={(files) => uploadReferences(kind, files, options.referenceLimits![kind]!)} onRemove={(index) => {
+                setReferences({ ...references, [kind]: references[kind]?.filter((_, item) => item !== index) })
+                setPrompt((value) => removeStudioVideoMention(value, kind, index + 1))
+                setMediaError('')
+              }} />
+          ))}
+        </div>
+      ) : options.first && (
+        <div className="grid grid-cols-2 gap-3">
+          <FrameUpload label={options.needsFirst ? '首帧（必填）' : '首帧'} file={firstFrame}
+            onChange={(file) => uploadFrame(file, (next) => {
+              setFirst(next)
+              if (!next) {
+                setLast(undefined)
+                setPrompt((value) => value.replace(/[@＠](?:首帧|尾帧)/g, ''))
+              }
+            })} />
+          {options.last && firstFrame && <FrameUpload label="尾帧" file={lastFrame} onChange={(file) => uploadFrame(file, (next) => {
+            setLast(next)
+            if (!next) setPrompt((value) => value.replace(/[@＠]尾帧/g, ''))
+          })} />}
+          {options.last && !firstFrame && <div className="flex items-center rounded-xl border border-dashed border-gray-200 px-3 text-xs text-gray-500 dark:border-white/[0.10]">上传首帧后可添加尾帧</div>}
+        </div>
+      )}
+      {mediaError && <p role="alert" className="text-sm text-red-500">{mediaError}</p>}
       <div className="flex flex-wrap items-end gap-2 sm:gap-3">
         {[
-          { label: '时长', value: seconds, options: options.seconds.map((value) => ({ value, label: `${value} 秒` })), change: (value: string | number) => setSeconds(Number(value)) },
+          { label: '时长', value: seconds, options: secondsOptions.map((value) => ({ value, label: `${value} 秒` })), change: (value: string | number) => setSeconds(Number(value)) },
           { label: '画幅', value: ratio, options: ratios.map((value) => ({ value, label: value === 'adaptive' ? '自适应' : value })), change: (value: string | number) => setRatio(String(value)) },
           { label: '分辨率', value: resolution, options: options.resolutions.map((value) => ({ value, label: value })), change: (value: string | number) => setResolution(String(value)) },
         ].map((field) => (
@@ -97,8 +167,8 @@ function VideoComposer({ config, submit, submitting }: {
             <Select value={field.value} options={field.options} onChange={field.change} disabled={field.options.length === 1} className={`${FIELD} h-9`} />
           </div>
         ))}
-        {options.audio && <label className="flex h-9 items-center gap-2 px-1 text-sm"><input type="checkbox" checked={audio} onChange={(event) => setAudio(event.target.checked)} />生成声音</label>}
-        <button type="submit" disabled={!prompt.trim() || submitting || (options.needsFirst && !first)}
+        {options.audio && <label className="flex h-9 items-center gap-2 px-1 text-sm"><input type="checkbox" checked={audio || klingReferences} disabled={klingReferences} onChange={(event) => setAudio(event.target.checked)} />生成声音</label>}
+        <button type="submit" disabled={cannotSubmit}
           className="ml-auto h-9 rounded-xl bg-blue-600 px-4 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45">{submitting ? '正在提交…' : '生成视频'}</button>
       </div>
     </form>
