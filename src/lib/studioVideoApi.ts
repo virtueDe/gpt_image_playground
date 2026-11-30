@@ -25,7 +25,7 @@ interface StudioVideoModel {
   referenceMode?: 'first_frame' | 'motion'
 }
 
-export function getStudioVideoModel(id: string): StudioVideoModel | null {
+export function getStudioVideoModel(id: string, groupName?: string): StudioVideoModel | null {
   const model = id.toLowerCase()
   if (model === 'kling-v2.6-motion-control') return {
     family: 'kling', seconds: [], ratios: [], resolutions: ['720p'],
@@ -56,7 +56,8 @@ export function getStudioVideoModel(id: string): StudioVideoModel | null {
     family: 'seedance' as const, seconds: Array.from({ length: 12 }, (_, i) => i + 4),
     ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '4:5', '5:4', '21:9', '9:21', 'adaptive'],
     resolutions: seedanceTier ? [seedanceTier === '4k' ? '4K' : seedanceTier] : ['480p', '720p', '1080p', '2160p'],
-    first: true, last: true, needsFirst: false, audio: true,
+    first: true, last: true, needsFirst: false,
+    audio: model !== 'seedance2.5' || groupName !== '【sendance】特价2.0/2.5 - 按次计费',
     referenceLimits: { image: 9, video: 10, audio: Infinity },
   }
   return null
@@ -88,6 +89,7 @@ export function getStudioVideoReferenceError(options: StudioVideoModel, kind: St
 
 export interface StudioVideoInput {
   model: string
+  groupName?: string
   prompt: string
   seconds: number
   ratio: string
@@ -99,7 +101,7 @@ export interface StudioVideoInput {
 }
 
 export async function buildStudioVideoRequest(input: StudioVideoInput) {
-  const options = getStudioVideoModel(input.model)
+  const options = getStudioVideoModel(input.model, input.groupName)
   if (!options) throw new Error('请选择支持的视频模型')
   const { first, last } = input
   // Omni 的单张普通参考图也接受既有的 first 参数。
@@ -146,7 +148,10 @@ export async function buildStudioVideoRequest(input: StudioVideoInput) {
     return body
   }
   if (options.family === 'seedance') {
-    const params = { ...fields, duration: input.seconds, ratio: input.ratio, resolution: input.resolution, generate_audio: input.audio }
+    const params = {
+      ...fields, duration: input.seconds, ratio: input.ratio, resolution: input.resolution,
+      ...(options.audio ? { generate_audio: input.audio } : {}),
+    }
     if (!firstFrame && !hasReferences) return JSON.stringify(params)
     const body = new FormData()
     for (const [name, value] of Object.entries(params)) body.set(name, String(value))

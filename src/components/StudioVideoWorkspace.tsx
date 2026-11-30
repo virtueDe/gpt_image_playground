@@ -48,7 +48,8 @@ function VideoComposer({ config, submit, submitting }: {
   submit: ReturnType<typeof useStudioVideoTasks>['submit']
   submitting: boolean
 }) {
-  const options = getStudioVideoModel(config.model)
+  const key = config.selectedKey
+  const options = getStudioVideoModel(config.model, key?.groupName)
   const [prompt, setPrompt] = useState('')
   const [secondsChoice, setSeconds] = useState(5)
   const [ratioChoice, setRatio] = useState('16:9')
@@ -59,7 +60,6 @@ function VideoComposer({ config, submit, submitting }: {
   const [frameMode, setFrameMode] = useState(false)
   const [references, setReferences] = useState<StudioVideoReference[]>([])
   const [mediaError, setMediaError] = useState('')
-  const key = config.selectedKey
   if (!options || !key) return null
 
   const usingReferences = !options.last || !frameMode
@@ -140,7 +140,7 @@ function VideoComposer({ config, submit, submitting }: {
         return
       }
       setMediaError('')
-      submit(key, { model: config.model, prompt, seconds, ratio, resolution, audio: options.audio && (audio || klingReferences), first: firstFrame, last: lastFrame, references: currentReferences })
+      submit(key, { model: config.model, groupName: key.groupName, prompt, seconds, ratio, resolution, audio: options.audio && (audio || klingReferences), first: firstFrame, last: lastFrame, references: currentReferences })
     }}>
       <VideoPromptInput value={prompt} onChange={(value) => { setPrompt(value); setMediaError('') }} mentions={mentions} className={`${FIELD} resize-y py-2.5`} />
       {options.last && <div role="group" aria-label="视频素材模式" className="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs font-medium dark:bg-white/[0.06]">

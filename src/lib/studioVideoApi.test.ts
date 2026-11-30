@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { buildStudioVideoRequest, createStudioVideo, loadStudioVideoContent, queryStudioVideo } from './studioVideoApi'
+import { buildStudioVideoRequest, createStudioVideo, getStudioVideoModel, loadStudioVideoContent, queryStudioVideo } from './studioVideoApi'
 import { getStudioVideoReferenceKind, removeStudioVideoMention } from './studioVideoReferences'
 
 const first = new File(['first'], 'first.png', { type: 'image/png' })
@@ -39,6 +39,21 @@ describe('Studio video', () => {
     expect(Object.fromEntries((frames as FormData).entries())).toMatchObject({
       model: 'seedance2.0', resolution: '480p', first_image: first, last_image: last,
     })
+  })
+
+  it('按次计费的 Seedance 2.5 使用上游默认音频行为', async () => {
+    const groupName = '【sendance】特价2.0/2.5 - 按次计费'
+    const request = { ...input, model: 'seedance2.5', seconds: 30, groupName }
+    const textOnly = await buildStudioVideoRequest({ ...request, audio: false, first: undefined, last: undefined })
+    expect(JSON.parse(String(textOnly))).toEqual({
+      model: 'seedance2.5', prompt: '镜头推进', duration: 30, ratio: '16:9', resolution: '720p',
+    })
+    const frames = await buildStudioVideoRequest(request) as FormData
+    expect(frames.has('generate_audio')).toBe(false)
+    expect(frames.get('first_image')).toEqual(first)
+    expect(getStudioVideoModel(request.model, groupName)?.audio).toBe(false)
+    const perSecond = await buildStudioVideoRequest({ ...request, groupName: '【sendance】特价2.0/2.5 - 按秒计费' }) as FormData
+    expect(perSecond.get('generate_audio')).toBe('true')
   })
 
   it('按模型拒绝不受支持的时长和尾帧', async () => {
