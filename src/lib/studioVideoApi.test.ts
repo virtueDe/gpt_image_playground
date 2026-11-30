@@ -41,6 +41,24 @@ describe('Studio video', () => {
     })
   })
 
+  it.each([
+    { model: 'sd-2.0', resolutions: ['480p', '720p', '1080p', '2160p'] },
+    { model: 'sd-2.0-fast', resolutions: ['480p', '720p'] },
+    { model: 'sd-2.0-mini', resolutions: ['480p', '720p'] },
+    { model: 'sd-2.5', resolutions: ['480p', '720p', '1080p', '2160p'] },
+    { model: 'sd-2.5-flash', resolutions: ['480p', '720p'] },
+  ])('识别 $model 并按对应分辨率提交公开模型名', async ({ model, resolutions }) => {
+    expect(getStudioVideoModel(model)?.resolutions).toEqual(resolutions)
+    for (const resolution of resolutions) {
+      const request = await buildStudioVideoRequest({ ...input, model, resolution, first: undefined, last: undefined })
+      expect(JSON.parse(String(request))).toMatchObject({ model, duration: 5, resolution })
+    }
+    if (!resolutions.includes('2160p')) {
+      await expect(buildStudioVideoRequest({ ...input, model, resolution: '2160p' }))
+        .rejects.toThrow('请选择当前模型支持的时长、画幅和分辨率')
+    }
+  })
+
   it('按次计费的 Seedance 2.5 按分组 ID 使用上游默认音频行为', async () => {
     const request = { ...input, model: 'seedance2.5', seconds: 30, groupId: 63 }
     const textOnly = await buildStudioVideoRequest({ ...request, audio: false, first: undefined, last: undefined })

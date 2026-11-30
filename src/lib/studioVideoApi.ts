@@ -55,10 +55,13 @@ export function getStudioVideoModel(id: string, groupId?: number): StudioVideoMo
   }
   const seedanceTier = /^sdtj-2\.[05]-(480p|720p|1080p|4k)$/.exec(model)?.[1]
   const seedancePerRequest = model === 'seedance2.5' && groupId === SEEDANCE_PER_REQUEST_GROUP_ID
-  if (seedanceTier || /^seedance2\.[05]$/.test(model)) return {
+  const seedance480p720p = /^sd-(?:2\.0-(?:fast|mini)|2\.5-flash)$/.test(model)
+  if (seedanceTier || seedance480p720p || /^(?:seedance|sd-)2\.[05]$/.test(model)) return {
     family: 'seedance' as const, seconds: Array.from({ length: 12 }, (_, i) => i + 4),
     ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '4:5', '5:4', '21:9', '9:21', 'adaptive'],
-    resolutions: seedanceTier ? [seedanceTier === '4k' ? '4K' : seedanceTier] : ['480p', '720p', '1080p', '2160p'],
+    resolutions: seedanceTier
+      ? [seedanceTier === '4k' ? '4K' : seedanceTier]
+      : ['480p', '720p', ...(seedance480p720p ? [] : ['1080p', '2160p'])],
     first: true, last: true, needsFirst: false,
     audio: !seedancePerRequest,
     referenceLimits: seedancePerRequest ? { image: 30, video: 10, audio: 10 } : { image: 9, video: 10, audio: Infinity },
