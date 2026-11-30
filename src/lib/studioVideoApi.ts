@@ -62,6 +62,13 @@ export function getStudioVideoModel(id: string): StudioVideoModel | null {
   return null
 }
 
+export function getStudioVideoSeconds(options: StudioVideoModel, hasReferences: boolean) {
+  const seconds = (hasReferences && options.referenceSeconds) || options.seconds
+  if (!seconds.length) return seconds
+  const max = seconds[seconds.length - 1]
+  return [...seconds, ...Array.from({ length: 30 - max }, (_, i) => max + i + 1)]
+}
+
 export function isStudioVideoTaskId(id: string) {
   return /^[\w-]+$/.test(id)
 }
@@ -119,7 +126,7 @@ export async function buildStudioVideoRequest(input: StudioVideoInput) {
       if (error) throw new Error(error)
     }
   }
-  const seconds = (hasReferences && options.referenceSeconds) || options.seconds
+  const seconds = getStudioVideoSeconds(options, hasReferences)
   if ((seconds.length && !seconds.includes(input.seconds)) || (options.ratios.length && !options.ratios.includes(input.ratio)) || !options.resolutions.includes(input.resolution)) {
     throw new Error('请选择当前模型支持的时长、画幅和分辨率')
   }

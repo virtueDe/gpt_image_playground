@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { useStudioVideoConfig } from '../hooks/useStudioVideoConfig'
 import { useStudioVideoTasks } from '../hooks/useStudioVideoTasks'
 import { saveFile } from '../lib/saveFile'
-import { getStudioVideoModel, getStudioVideoReferenceError, isStudioVideoTaskId } from '../lib/studioVideoApi'
+import { getStudioVideoModel, getStudioVideoReferenceError, getStudioVideoSeconds, isStudioVideoTaskId } from '../lib/studioVideoApi'
 import { formatStudioVideoPrompt, getStudioVideoReferenceFileError, getStudioVideoReferenceKind, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReference, type StudioVideoReferences } from '../lib/studioVideoReferences'
 import Select from './Select'
 import StudioGroupModelPicker from './StudioGroupModelPicker'
@@ -85,7 +85,7 @@ function VideoComposer({ config, submit, submitting }: {
   ]
   const motion = options.referenceMode === 'motion'
   const firstReference = options.referenceMode === 'first_frame'
-  const secondsOptions = (items.length > 0 && options.referenceSeconds) || options.seconds
+  const secondsOptions = getStudioVideoSeconds(options, items.length > 0)
   const seconds = secondsOptions.includes(secondsChoice) ? secondsChoice : (secondsOptions[0] ?? secondsChoice)
   const ratios = options.family === 'omni' && seconds > 10 ? ['9:16'] : options.ratios
   const ratio = ratios.includes(ratioChoice) ? ratioChoice : (ratios[0] ?? ratioChoice)

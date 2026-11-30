@@ -43,9 +43,20 @@ describe('Studio video', () => {
 
   it('按模型拒绝不受支持的时长和尾帧', async () => {
     await expect(buildStudioVideoRequest({ ...input, model: 'veo-3.1-fast' })).rejects.toThrow('时长')
+    await expect(buildStudioVideoRequest({ ...input, seconds: 31 })).rejects.toThrow('时长')
     await expect(buildStudioVideoRequest({ ...input, first: undefined })).rejects.toThrow('尾帧')
     await expect(buildStudioVideoRequest({ ...input, model: 'kling-v2.1', first: undefined, last: undefined })).rejects.toThrow('首帧')
     await expect(buildStudioVideoRequest({ ...input, model: 'omni-1.2-flash', seconds: 15, last: undefined })).rejects.toThrow('竖屏')
+  })
+
+  it.each([
+    ['kling-v4.0', 'seconds', '30'],
+    ['veo-3.1-fast', 'duration', 30],
+    ['omni-1.2-flash', 'duration', 30],
+    ['seedance2.5', 'duration', 30],
+  ])('%s 按协议提交 30 秒时长', async (model, field, value) => {
+    const body = await buildStudioVideoRequest({ ...input, model, seconds: 30, ratio: '9:16', first: undefined, last: undefined })
+    expect(JSON.parse(String(body))[field]).toBe(value)
   })
 
   it('按上传顺序提交 Seedance 的本地图片、视频和音频，并在提示词中标明素材', async () => {
@@ -60,11 +71,11 @@ describe('Studio video', () => {
     expect(body.has('first_image')).toBe(false)
   })
 
-  it('Kling 多图使用固定时长和音频，Google 多图以无首尾帧角色的数组提交', async () => {
+  it('Kling 多图提交时长并开启音频，Google 多图以无首尾帧角色的数组提交', async () => {
     const refs = { ...input, first: undefined, last: undefined, prompt: '让@图片1动起来', references: { image: [first, last] } }
-    const kling = await buildStudioVideoRequest({ ...refs, seconds: 6, audio: false }) as FormData
+    const kling = await buildStudioVideoRequest({ ...refs, seconds: 30, audio: false }) as FormData
     expect(kling.getAll('reference_images[]')).toEqual([first, last])
-    expect(kling.get('seconds')).toBe('6')
+    expect(kling.get('seconds')).toBe('30')
     expect(kling.get('audio')).toBe('true')
     const google = await buildStudioVideoRequest({ ...refs, model: 'veo-3.1-lite', seconds: 8 })
     expect(JSON.parse(String(google)).reference_images).toEqual(['data:image/png;base64,Zmlyc3Q=', 'data:image/webp;base64,bGFzdA=='])

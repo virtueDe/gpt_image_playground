@@ -20,7 +20,7 @@ type BeforeInstallPromptEvent = Event & {
 }
 
 // 客户端目前只有 Windows 版，只向网页版的 Windows 用户显示下载入口
-const SHOW_CLIENT_DOWNLOAD = !isTauri
+const SHOW_CLIENT_DOWNLOAD = !SUB2API_STUDIO_MODE && !isTauri
   && detectOs(navigator.userAgent, (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform, navigator.maxTouchPoints) === 'windows'
 
 function isInstalledPwa() {
@@ -141,6 +141,8 @@ export default function Header({ videoActive = false, onVideoChange }: { videoAc
   const settingsTooltip = useTooltip()
 
   useEffect(() => {
+    if (SUB2API_STUDIO_MODE) return
+
     const handleBeforeInstallPrompt = (event: Event) => {
       event.preventDefault()
       setInstallPrompt(event as BeforeInstallPromptEvent)
@@ -214,7 +216,7 @@ export default function Header({ videoActive = false, onVideoChange }: { videoAc
             <h1 className="inline-flex min-w-0 items-start relative mr-2">
               {SUB2API_STUDIO_MODE ? (
                 <span className="truncate text-[17px] font-bold tracking-tight text-gray-800 dark:text-gray-100 sm:text-lg">
-                  GPT Image Playground
+                  Studio Playground
                 </span>
               ) : showFavoriteCollectionTitle ? (
                 <>
@@ -305,7 +307,7 @@ export default function Header({ videoActive = false, onVideoChange }: { videoAc
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {/* 客户端本身就是安装版，不显示 PWA 安装入口 */}
-            {!isTauri && !isPwaInstalled && (
+            {!SUB2API_STUDIO_MODE && !isTauri && !isPwaInstalled && (
               <div
                 className="relative"
                 {...installTooltip.handlers}
