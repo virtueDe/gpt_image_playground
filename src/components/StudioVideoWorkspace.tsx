@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import type { useStudioVideoConfig } from '../hooks/useStudioVideoConfig'
 import { useStudioVideoTasks } from '../hooks/useStudioVideoTasks'
 import { saveFile } from '../lib/saveFile'
-import { getStudioVideoModel, isStudioVideoTaskId } from '../lib/studioVideoApi'
-import { formatStudioVideoPrompt, getStudioVideoReferenceFileError, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind, type StudioVideoReferences } from '../lib/studioVideoReferences'
+import { getStudioVideoModel, getStudioVideoReferenceError, isStudioVideoTaskId } from '../lib/studioVideoApi'
+import { formatStudioVideoPrompt, getStudioVideoReferenceFileError, getStudioVideoReferenceKind, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReference, type StudioVideoReferences } from '../lib/studioVideoReferences'
 import Select from './Select'
 import StudioGroupModelPicker from './StudioGroupModelPicker'
 import { VideoPromptInput, VideoReferenceUpload } from './StudioVideoReferenceInput'
@@ -56,28 +56,39 @@ function VideoComposer({ config, submit, submitting }: {
   const [audio, setAudio] = useState(false)
   const [first, setFirst] = useState<File>()
   const [last, setLast] = useState<File>()
-  const [referenceMode, setReferenceMode] = useState(false)
-  const [references, setReferences] = useState<StudioVideoReferences>({})
+  const [frameMode, setFrameMode] = useState(false)
+  const [references, setReferences] = useState<StudioVideoReference[]>([])
   const [mediaError, setMediaError] = useState('')
   const key = config.selectedKey
   if (!options || !key) return null
 
-  const referenceKinds = STUDIO_VIDEO_REFERENCE_KINDS.filter((kind) => options.referenceLimits?.[kind])
-  const usingReferences = referenceKinds.length > 0 && (referenceMode || !options.first)
-  const currentReferences: StudioVideoReferences = usingReferences ? Object.fromEntries(referenceKinds.map((kind) => [kind, references[kind] ?? []])) : {}
+  const usingReferences = !options.last || !frameMode
+  const currentReferences: StudioVideoReferences = {}
+  const items = usingReferences ? references.map(({ kind, file }) => {
+    const files = currentReferences[kind] ??= []
+    const number = files.push(file)
+    return { label: `@${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${number}`, file, kind, number }
+  }) : []
+  let referenceError = ''
+  for (const item of items) {
+    const error = getStudioVideoReferenceError(options, item.kind, item.number, item.file)
+    if (error) {
+      referenceError = `${item.file.name}：${error}`
+      break
+    }
+  }
   const firstFrame = options.first && !usingReferences ? first : undefined
   const lastFrame = options.last && firstFrame ? last : undefined
-  const mentions = usingReferences ? referenceKinds.flatMap((kind) => (currentReferences[kind] ?? []).map((file, index) => ({
-    label: `@${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${index + 1}`, file,
-  }))) : [
+  const mentions = usingReferences ? items : [
     ...(firstFrame ? [{ label: '@首帧', file: firstFrame }] : []),
     ...(lastFrame ? [{ label: '@尾帧', file: lastFrame }] : []),
   ]
-  const hasReferences = referenceKinds.some((kind) => currentReferences[kind]?.length)
-  const secondsOptions = (hasReferences && options.referenceSeconds) || options.seconds
-  const seconds = secondsOptions.includes(secondsChoice) ? secondsChoice : secondsOptions[0]
+  const motion = options.referenceMode === 'motion'
+  const firstReference = options.referenceMode === 'first_frame'
+  const secondsOptions = (items.length > 0 && options.referenceSeconds) || options.seconds
+  const seconds = secondsOptions.includes(secondsChoice) ? secondsChoice : (secondsOptions[0] ?? secondsChoice)
   const ratios = options.family === 'omni' && seconds > 10 ? ['9:16'] : options.ratios
-  const ratio = ratios.includes(ratioChoice) ? ratioChoice : ratios[0]
+  const ratio = ratios.includes(ratioChoice) ? ratioChoice : (ratios[0] ?? ratioChoice)
   const resolution = options.resolutions.includes(resolutionChoice) ? resolutionChoice : options.resolutions[0]
   const uploadFrame = (file: File | undefined, setFrame: (file?: File) => void) => {
     const error = file ? getStudioVideoReferenceFileError('image', file) : ''
@@ -85,34 +96,45 @@ function VideoComposer({ config, submit, submitting }: {
     if (error) return
     setFrame(file)
   }
-  const uploadReferences = (kind: StudioVideoReferenceKind, files: File[], limit: number) => {
-    const previous = references[kind] ?? []
-    const next = [...previous]
+  const uploadReferences = (files: File[]) => {
+    const next = [...references]
+    const counts = { image: currentReferences.image?.length ?? 0, video: currentReferences.video?.length ?? 0, audio: currentReferences.audio?.length ?? 0 }
     let error = ''
     for (const file of files) {
-      const fileError = getStudioVideoReferenceFileError(kind, file)
+      const kind = getStudioVideoReferenceKind(file)
+      if (!kind) {
+        error ||= `${file.name}：请选择支持格式的图片、视频或音频文件`
+        continue
+      }
+      const fileError = getStudioVideoReferenceError(options, kind, counts[kind] + 1, file)
       if (fileError) {
         error ||= `${file.name}：${fileError}`
         continue
       }
-      if (next.length >= limit) {
-        error ||= `参考${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}最多可上传 ${limit} 个文件`
-        break
-      }
-      next.push(file)
+      next.push({ kind, file })
+      counts[kind] += 1
     }
-    setReferences({ ...references, [kind]: next })
+    setReferences(next)
     setMediaError(error)
   }
-  const klingReferences = hasReferences && options.family === 'kling'
-  const cannotSubmit = !prompt.trim() || submitting || (options.needsFirst && !firstFrame)
+  const klingReferences = items.length > 0 && options.family === 'kling' && Boolean(options.referenceSeconds)
+  const cannotSubmit = !prompt.trim() || submitting || Boolean(referenceError)
+    || (options.needsFirst && !firstFrame && !currentReferences.image?.length)
+    || (motion && (!currentReferences.image?.length || !currentReferences.video?.length))
+  const supportedReferences = STUDIO_VIDEO_REFERENCE_KINDS.filter((kind) => options.referenceLimits[kind]).map((kind) => {
+    const limit = options.referenceLimits[kind]
+    return `${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${Number.isFinite(limit) ? `（最多 ${limit} 个）` : ''}`
+  }).join('、')
+  const referenceHint = motion ? '上传一张角色图片和一段 2.5–13 秒的 MP4 或 WebM 动作视频'
+    : firstReference ? `可上传一张图片作为首帧${options.needsFirst ? '（必填）' : ''}`
+      : `当前模型支持${supportedReferences}`
 
   return (
     <form className="space-y-3" onSubmit={(event) => {
       event.preventDefault()
       if (cannotSubmit) return
       try {
-        formatStudioVideoPrompt(prompt, currentReferences, firstFrame, lastFrame)
+        formatStudioVideoPrompt(prompt, currentReferences, firstFrame, lastFrame, firstReference)
       } catch (error) {
         setMediaError(error instanceof Error ? error.message : String(error))
         return
@@ -121,23 +143,19 @@ function VideoComposer({ config, submit, submitting }: {
       submit(key, { model: config.model, prompt, seconds, ratio, resolution, audio: options.audio && (audio || klingReferences), first: firstFrame, last: lastFrame, references: currentReferences })
     }}>
       <VideoPromptInput value={prompt} onChange={(value) => { setPrompt(value); setMediaError('') }} mentions={mentions} className={`${FIELD} resize-y py-2.5`} />
-      {options.first && referenceKinds.length > 0 && <div role="group" aria-label="视频素材模式" className="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs font-medium dark:bg-white/[0.06]">
-        {['首尾帧', '参考素材'].map((label, index) => (
-          <button key={label} type="button" aria-pressed={usingReferences === Boolean(index)} onClick={() => { setReferenceMode(Boolean(index)); setMediaError('') }}
-            className={`rounded-md px-3 py-1.5 ${usingReferences === Boolean(index) ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-800 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400'}`}>{label}</button>
+      {options.last && <div role="group" aria-label="视频素材模式" className="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs font-medium dark:bg-white/[0.06]">
+        {['参考素材', '首尾帧'].map((label, index) => (
+          <button key={label} type="button" aria-pressed={frameMode === Boolean(index)} onClick={() => { setFrameMode(Boolean(index)); setMediaError('') }}
+            className={`rounded-md px-3 py-1.5 ${frameMode === Boolean(index) ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-800 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400'}`}>{label}</button>
         ))}
       </div>}
       {usingReferences ? (
-        <div className="grid gap-2 sm:grid-cols-3">
-          {referenceKinds.map((kind) => (
-            <VideoReferenceUpload key={kind} kind={kind} files={currentReferences[kind] ?? []} limit={options.referenceLimits![kind]!}
-              onAdd={(files) => uploadReferences(kind, files, options.referenceLimits![kind]!)} onRemove={(index) => {
-                setReferences({ ...references, [kind]: references[kind]?.filter((_, item) => item !== index) })
-                setPrompt((value) => removeStudioVideoMention(value, kind, index + 1))
-                setMediaError('')
-              }} />
-          ))}
-        </div>
+        <VideoReferenceUpload items={items} hint={referenceHint} onAdd={uploadReferences} onRemove={(index) => {
+          const item = items[index]
+          setReferences(references.filter((_, position) => position !== index))
+          setPrompt((value) => removeStudioVideoMention(value, item.kind, item.number))
+          setMediaError('')
+        }} />
       ) : options.first && (
         <div className="grid grid-cols-2 gap-3">
           <FrameUpload label={options.needsFirst ? '首帧（必填）' : '首帧'} file={firstFrame}
@@ -156,10 +174,13 @@ function VideoComposer({ config, submit, submitting }: {
         </div>
       )}
       {mediaError && <p role="alert" className="text-sm text-red-500">{mediaError}</p>}
+      {referenceError && <p role="alert" className="text-sm text-red-500">{referenceError}</p>}
       <div className="flex flex-wrap items-end gap-2 sm:gap-3">
         {[
-          { label: '时长', value: seconds, options: secondsOptions.map((value) => ({ value, label: `${value} 秒` })), change: (value: string | number) => setSeconds(Number(value)) },
-          { label: '画幅', value: ratio, options: ratios.map((value) => ({ value, label: value === 'adaptive' ? '自适应' : value })), change: (value: string | number) => setRatio(String(value)) },
+          ...(motion ? [] : [
+            { label: '时长', value: seconds, options: secondsOptions.map((value) => ({ value, label: `${value} 秒` })), change: (value: string | number) => setSeconds(Number(value)) },
+            { label: '画幅', value: ratio, options: ratios.map((value) => ({ value, label: value === 'adaptive' ? '自适应' : value })), change: (value: string | number) => setRatio(String(value)) },
+          ]),
           { label: '分辨率', value: resolution, options: options.resolutions.map((value) => ({ value, label: value })), change: (value: string | number) => setResolution(String(value)) },
         ].map((field) => (
           <div key={field.label} role="group" aria-label={field.label} className="min-w-[5.25rem] flex-1 sm:max-w-32">

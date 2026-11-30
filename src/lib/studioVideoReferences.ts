@@ -6,23 +6,29 @@ export const STUDIO_VIDEO_REFERENCE_TYPES = {
 
 export type StudioVideoReferenceKind = keyof typeof STUDIO_VIDEO_REFERENCE_TYPES
 export type StudioVideoReferences = Partial<Record<StudioVideoReferenceKind, File[]>>
+export type StudioVideoReference = { kind: StudioVideoReferenceKind; file: File }
 
 export const STUDIO_VIDEO_REFERENCE_KINDS = Object.keys(STUDIO_VIDEO_REFERENCE_TYPES) as StudioVideoReferenceKind[]
+export const STUDIO_VIDEO_REFERENCE_ACCEPT = STUDIO_VIDEO_REFERENCE_KINDS.map((kind) => STUDIO_VIDEO_REFERENCE_TYPES[kind].accept).join(',')
 
 const MENTION = /[@＠](?:(图片|视频|音频)(\d+)|(首帧|尾帧))/g
 
-export function getStudioVideoReferenceFileError(kind: StudioVideoReferenceKind, file: File) {
-  const { label, accept, formats } = STUDIO_VIDEO_REFERENCE_TYPES[kind]
+export function getStudioVideoReferenceKind(file: File) {
   const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0]
-  const types = accept.split(',')
-  const matches = types.includes(file.type) || (kind !== 'image' && extension && types.includes(extension) &&
-    (!file.type || file.type === 'application/octet-stream' || (extension === '.m4a' && file.type === 'video/mp4')))
-  if (!file.size || !matches) return `请选择非空的 ${formats} ${label}文件`
+  // 部分浏览器会把 M4A 识别成 video/mp4。
+  if (extension === '.m4a' && file.type === 'video/mp4') return 'audio'
+  const type = !file.type || file.type === 'application/octet-stream' ? extension : file.type
+  return STUDIO_VIDEO_REFERENCE_KINDS.find((kind) => STUDIO_VIDEO_REFERENCE_TYPES[kind].accept.split(',').some((item) => item === type))
+}
+
+export function getStudioVideoReferenceFileError(kind: StudioVideoReferenceKind, file: File) {
+  const { label, formats } = STUDIO_VIDEO_REFERENCE_TYPES[kind]
+  if (!file.size || getStudioVideoReferenceKind(file) !== kind) return `请选择非空的 ${formats} ${label}文件`
   if (kind === 'image' && file.size > 20 * 1024 * 1024) return '单张图片不能超过 20 MB'
   return ''
 }
 
-export function formatStudioVideoPrompt(prompt: string, references: StudioVideoReferences, first?: File, last?: File) {
+export function formatStudioVideoPrompt(prompt: string, references: StudioVideoReferences, first?: File, last?: File, referenceIsFirstFrame = false) {
   return prompt.replace(MENTION, (mention, label: string | undefined, rawNumber: string | undefined, frame: string | undefined) => {
     if (frame) {
       if (!(frame === '首帧' ? first : last)) throw new Error(`请上传${mention}指定的素材，或移除这处引用`)
@@ -31,6 +37,7 @@ export function formatStudioVideoPrompt(prompt: string, references: StudioVideoR
     const kind = STUDIO_VIDEO_REFERENCE_KINDS.find((item) => STUDIO_VIDEO_REFERENCE_TYPES[item].label === label)!
     const number = Number(rawNumber)
     if (!references[kind]?.[number - 1]) throw new Error(`请上传${mention}指定的素材，或移除这处引用`)
+    if (kind === 'image' && number === 1 && referenceIsFirstFrame) return 'first_frame（首帧参考图片）'
     return `${kind}_${number}（第${number}${kind === 'image' ? '张' : '段'}参考${label}）`
   }).trim()
 }

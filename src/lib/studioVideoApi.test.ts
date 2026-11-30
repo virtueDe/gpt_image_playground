@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { buildStudioVideoRequest, createStudioVideo, loadStudioVideoContent, queryStudioVideo } from './studioVideoApi'
-import { removeStudioVideoMention } from './studioVideoReferences'
+import { getStudioVideoReferenceKind, removeStudioVideoMention } from './studioVideoReferences'
 
 const first = new File(['first'], 'first.png', { type: 'image/png' })
 const last = new File(['last'], 'last.webp', { type: 'image/webp' })
@@ -68,6 +68,38 @@ describe('Studio video', () => {
     expect(kling.get('audio')).toBe('true')
     const google = await buildStudioVideoRequest({ ...refs, model: 'veo-3.1-lite', seconds: 8 })
     expect(JSON.parse(String(google)).reference_images).toEqual(['data:image/png;base64,Zmlyc3Q=', 'data:image/webp;base64,bGFzdA=='])
+    const omni = await buildStudioVideoRequest({ ...refs, model: 'omni-1.2-flash', seconds: 8 })
+    expect(JSON.parse(String(omni)).reference_images).toEqual(JSON.parse(String(google)).reference_images)
+  })
+
+  it('仅支持首帧的模型用统一入口的图片作为首帧', async () => {
+    const refs = { ...input, first: undefined, last: undefined, prompt: '使用@图片1', references: { image: [first] } }
+    const kling = await buildStudioVideoRequest({ ...refs, model: 'kling-v2.1' })
+    expect(JSON.parse(String(kling))).toMatchObject({
+      prompt: '使用first_frame（首帧参考图片）',
+      input_reference: 'data:image/png;base64,Zmlyc3Q=',
+    })
+    const veo = await buildStudioVideoRequest({ ...refs, model: 'veo-3.1-quality', seconds: 8 })
+    expect(JSON.parse(String(veo)).reference_images).toEqual([{ url: 'data:image/png;base64,Zmlyc3Q=', role: 'first_frame' }])
+    await expect(buildStudioVideoRequest({ ...refs, model: 'veo-3.1-quality', seconds: 8, references: { image: [first, last] } })).rejects.toThrow('最多支持 1 个')
+  })
+
+  it('Kling 动作控制提交角色图和动作视频，时长由视频决定', async () => {
+    const motion = { ...input, model: 'kling-v2.6-motion-control', first: undefined, last: undefined, prompt: '让@图片1跟随@视频1', references: { image: [first], video: [video] } }
+    const body = await buildStudioVideoRequest(motion) as FormData
+    expect(Object.fromEntries(body.entries())).toEqual({
+      model: motion.model, prompt: '让image_1（第1张参考图片）跟随video_1（第1段参考视频）',
+      input_reference: first, reference_video: video, orientation: 'FULL', keep_sound: 'true', resolution: '720p',
+    })
+    await expect(buildStudioVideoRequest({ ...motion, prompt: '镜头推进', references: { image: [first] } })).rejects.toThrow('一段动作参考视频')
+    const mov = new File(['video'], 'clip.mov', { type: 'video/quicktime' })
+    await expect(buildStudioVideoRequest({ ...motion, references: { image: [first], video: [mov] } })).rejects.toThrow('MP4 或 WebM')
+  })
+
+  it('在统一上传入口中识别媒体类型，包括浏览器标作 MP4 的 M4A 音频', () => {
+    const m4a = new File(['audio'], 'beat.m4a', { type: 'video/mp4' })
+    const unknown = new File(['text'], 'notes.txt', { type: 'text/plain' })
+    expect([first, video, audio, m4a, unknown].map(getStudioVideoReferenceKind)).toEqual(['image', 'video', 'audio', 'audio', undefined])
   })
 
   it('拒绝悬空引用、冲突模式和当前模型不支持的素材', async () => {

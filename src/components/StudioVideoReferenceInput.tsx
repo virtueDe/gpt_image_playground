@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind } from '../lib/studioVideoReferences'
+import { STUDIO_VIDEO_REFERENCE_ACCEPT } from '../lib/studioVideoReferences'
 
 export function VideoPromptInput({ value, onChange, mentions, className }: {
   value: string
@@ -80,31 +80,31 @@ export function VideoPromptInput({ value, onChange, mentions, className }: {
   )
 }
 
-export function VideoReferenceUpload({ kind, files, limit, onAdd, onRemove }: {
-  kind: StudioVideoReferenceKind
-  files: File[]
-  limit: number
+export function VideoReferenceUpload({ items, hint, onAdd, onRemove }: {
+  items: { label: string; file: File }[]
+  hint: string
   onAdd: (files: File[]) => void
   onRemove: (index: number) => void
 }) {
-  const { label, accept } = STUDIO_VIDEO_REFERENCE_TYPES[kind]
+  const hintId = useId()
   return (
     <div className="min-w-0 rounded-xl border border-dashed border-gray-300 px-3 py-2 dark:border-white/[0.14]">
-      <label className={`flex min-w-0 items-center justify-between gap-2 rounded text-sm font-medium focus-within:outline focus-within:outline-2 focus-within:outline-blue-500 ${files.length >= limit ? 'opacity-50' : 'cursor-pointer'}`}>
-        <span>参考{label}{Number.isFinite(limit) && <span className="ml-2 text-xs font-normal text-gray-500">{files.length}/{limit}</span>}</span>
+      <label className="flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded text-sm font-medium focus-within:outline focus-within:outline-2 focus-within:outline-blue-500">
+        <span>参考素材{items.length > 0 && <span className="ml-2 text-xs font-normal text-gray-500">{items.length} 个</span>}</span>
         <span className="text-xs font-medium text-blue-600 dark:text-blue-400">上传</span>
-        <input type="file" aria-label={`上传参考${label}`} className="sr-only" accept={accept} multiple disabled={files.length >= limit}
+        <input type="file" aria-label="上传参考素材" aria-describedby={hintId} className="sr-only" accept={STUDIO_VIDEO_REFERENCE_ACCEPT} multiple
           onChange={(event) => {
             onAdd(Array.from(event.currentTarget.files ?? []))
             event.currentTarget.value = ''
           }} />
       </label>
-      {files.length > 0 && <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto">
-        {files.map((file, index) => (
+      <p id={hintId} className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{hint}</p>
+      {items.length > 0 && <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto">
+        {items.map(({ file, label }, index) => (
           <li key={`${index}:${file.name}`} className="flex items-center gap-2 text-xs">
-            <span className="shrink-0 font-medium">{label}{index + 1}</span>
+            <span className="shrink-0 font-medium">{label.slice(1)}</span>
             <span className="min-w-0 flex-1 truncate text-gray-500 dark:text-gray-400">{file.name}</span>
-            <button type="button" aria-label={`移除${label}${index + 1}`} onClick={() => onRemove(index)} className="shrink-0 text-gray-500 hover:text-red-500">移除</button>
+            <button type="button" aria-label={`移除${label.slice(1)}`} onClick={() => onRemove(index)} className="shrink-0 text-gray-500 hover:text-red-500">移除</button>
           </li>
         ))}
       </ul>}

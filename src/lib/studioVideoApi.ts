@@ -20,22 +20,31 @@ interface StudioVideoModel {
   last: boolean
   needsFirst: boolean
   audio: boolean
-  referenceLimits?: Partial<Record<StudioVideoReferenceKind, number>>
+  referenceLimits: Partial<Record<StudioVideoReferenceKind, number>>
   referenceSeconds?: number[]
+  referenceMode?: 'first_frame' | 'motion'
 }
 
 export function getStudioVideoModel(id: string): StudioVideoModel | null {
   const model = id.toLowerCase()
+  if (model === 'kling-v2.6-motion-control') return {
+    family: 'kling', seconds: [], ratios: [], resolutions: ['720p'],
+    first: false, last: false, needsFirst: false, audio: false,
+    referenceLimits: { image: 1, video: 1 }, referenceMode: 'motion',
+  }
   const kling = Object.prototype.hasOwnProperty.call(KLING_MODELS, model) ? KLING_MODELS[model] : undefined
   if (kling) return {
     family: 'kling' as const, seconds: kling.seconds, ratios: Object.keys(KLING_SIZES), resolutions: ['720p'],
     first: true, last: kling.last ?? false, needsFirst: kling.needsFirst ?? false, audio: kling.audio ?? false,
-    ...(kling.referenceSeconds ? { referenceLimits: { image: 10 }, referenceSeconds: kling.referenceSeconds } : {}),
+    referenceLimits: { image: kling.referenceSeconds ? 10 : 1 },
+    referenceSeconds: kling.referenceSeconds,
+    referenceMode: kling.referenceSeconds ? undefined : 'first_frame',
   }
   if (/^veo-3\.1-(?:lite|fast|quality)$/.test(model)) return {
     family: 'veo' as const, seconds: [8], ratios: ['16:9', '9:16'], resolutions: ['720p', '1080p'],
     first: true, last: true, needsFirst: false, audio: false,
-    referenceLimits: model === 'veo-3.1-quality' ? undefined : { image: 7 },
+    referenceLimits: { image: model === 'veo-3.1-quality' ? 1 : 7 },
+    referenceMode: model === 'veo-3.1-quality' ? 'first_frame' : undefined,
   }
   if (/^omni-1\.[12]-flash$/.test(model)) return {
     family: 'omni' as const, seconds: model === 'omni-1.2-flash' ? Array.from({ length: 13 }, (_, i) => i + 3) : [4, 6, 8, 10],
@@ -57,6 +66,19 @@ export function isStudioVideoTaskId(id: string) {
   return /^[\w-]+$/.test(id)
 }
 
+export function getStudioVideoReferenceError(options: StudioVideoModel, kind: StudioVideoReferenceKind, count: number, file: File) {
+  const limit = options.referenceLimits[kind]
+  const label = STUDIO_VIDEO_REFERENCE_TYPES[kind].label
+  if (!limit) return `当前模型不支持参考${label}`
+  if (count > limit) return `当前模型最多支持 ${limit} 个参考${label}`
+  const error = getStudioVideoReferenceFileError(kind, file)
+  if (error) return error
+  if (options.referenceMode === 'motion' && kind === 'video' && (file.type === 'video/quicktime' || /\.mov$/i.test(file.name))) {
+    return '动作参考视频须使用 MP4 或 WebM 格式'
+  }
+  return ''
+}
+
 export interface StudioVideoInput {
   model: string
   prompt: string
@@ -75,39 +97,47 @@ export async function buildStudioVideoRequest(input: StudioVideoInput) {
   const { first, last } = input
   // Omni 的单张普通参考图也接受既有的 first 参数。
   const omniImage = options.family === 'omni' && !input.references && !last ? first : undefined
-  const firstFrame = omniImage ? undefined : first
+  const explicitFrame = omniImage ? undefined : first
   const references = input.references ?? (omniImage ? { image: [omniImage] } : {})
   const hasReferences = STUDIO_VIDEO_REFERENCE_KINDS.some((kind) => references[kind]?.length)
-  const prompt = formatStudioVideoPrompt(input.prompt, references, firstFrame, last)
+  const prompt = formatStudioVideoPrompt(input.prompt, references, explicitFrame, last, options.referenceMode === 'first_frame')
   if (!prompt) throw new Error('请输入视频提示词')
-  if (hasReferences && firstFrame) throw new Error('首尾帧和参考素材需要分开使用')
-  if (last && (!options.last || !firstFrame)) throw new Error('尾帧需要与首帧一起上传，并使用支持首尾帧的模型')
-  if (firstFrame && !options.first) throw new Error('当前模型不支持首帧')
+  if (hasReferences && explicitFrame) throw new Error('首尾帧和参考素材需要分开使用')
+  if (last && (!options.last || !explicitFrame)) throw new Error('尾帧需要与首帧一起上传，并使用支持首尾帧的模型')
+  if (explicitFrame && !options.first) throw new Error('当前模型不支持首帧')
+  const firstFrame = explicitFrame ?? (options.referenceMode === 'first_frame' ? references.image?.[0] : undefined)
   if (options.needsFirst && !firstFrame) throw new Error('当前模型需要上传首帧')
-  for (const file of [firstFrame, last]) {
+  for (const file of [explicitFrame, last]) {
     if (!file) continue
     const error = getStudioVideoReferenceFileError('image', file)
     if (error) throw new Error(error)
   }
   for (const kind of STUDIO_VIDEO_REFERENCE_KINDS) {
-    const files = references[kind]
-    if (!files?.length) continue
-    const limit = options.referenceLimits?.[kind]
-    const label = STUDIO_VIDEO_REFERENCE_TYPES[kind].label
-    if (!limit) throw new Error(`当前模型不支持参考${label}`)
-    if (files.length > limit) throw new Error(`参考${label}最多可上传 ${limit} 个文件`)
+    const files = references[kind] ?? []
     for (const file of files) {
-      const error = getStudioVideoReferenceFileError(kind, file)
+      const error = getStudioVideoReferenceError(options, kind, files.length, file)
       if (error) throw new Error(error)
     }
   }
   const seconds = (hasReferences && options.referenceSeconds) || options.seconds
-  if (!seconds.includes(input.seconds) || !options.ratios.includes(input.ratio) || !options.resolutions.includes(input.resolution)) {
+  if ((seconds.length && !seconds.includes(input.seconds)) || (options.ratios.length && !options.ratios.includes(input.ratio)) || !options.resolutions.includes(input.resolution)) {
     throw new Error('请选择当前模型支持的时长、画幅和分辨率')
   }
   if (options.family === 'omni' && input.seconds > 10 && input.ratio !== '9:16') throw new Error('超过 10 秒的 Omni 视频仅支持竖屏')
 
   const fields = { model: input.model, prompt }
+  if (options.referenceMode === 'motion') {
+    const image = references.image?.[0]
+    const video = references.video?.[0]
+    if (!image || !video) throw new Error('请上传一张角色图片和一段动作参考视频')
+    const body = new FormData()
+    for (const [name, value] of Object.entries({ ...fields, resolution: input.resolution, orientation: 'FULL', keep_sound: 'true' })) {
+      body.set(name, value)
+    }
+    body.set('input_reference', image)
+    body.set('reference_video', video)
+    return body
+  }
   if (options.family === 'seedance') {
     const params = { ...fields, duration: input.seconds, ratio: input.ratio, resolution: input.resolution, generate_audio: input.audio }
     if (!firstFrame && !hasReferences) return JSON.stringify(params)
@@ -121,7 +151,7 @@ export async function buildStudioVideoRequest(input: StudioVideoInput) {
     return body
   }
 
-  if (options.family === 'kling' && hasReferences) {
+  if (options.family === 'kling' && hasReferences && options.referenceSeconds) {
     const body = new FormData()
     for (const [name, value] of Object.entries({ ...fields, seconds: input.seconds, ratio: input.ratio, resolution: input.resolution, audio: true })) {
       body.set(name, String(value))
