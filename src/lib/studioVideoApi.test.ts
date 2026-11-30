@@ -41,9 +41,8 @@ describe('Studio video', () => {
     })
   })
 
-  it('按次计费的 Seedance 2.5 使用上游默认音频行为', async () => {
-    const groupName = '【sendance】特价2.0/2.5 - 按次计费'
-    const request = { ...input, model: 'seedance2.5', seconds: 30, groupName }
+  it('按次计费的 Seedance 2.5 按分组 ID 使用上游默认音频行为', async () => {
+    const request = { ...input, model: 'seedance2.5', seconds: 30, groupId: 63 }
     const textOnly = await buildStudioVideoRequest({ ...request, audio: false, first: undefined, last: undefined })
     expect(JSON.parse(String(textOnly))).toEqual({
       model: 'seedance2.5', prompt: '镜头推进', duration: 30, ratio: '16:9', resolution: '720p',
@@ -51,15 +50,15 @@ describe('Studio video', () => {
     const frames = await buildStudioVideoRequest(request) as FormData
     expect(frames.has('generate_audio')).toBe(false)
     expect(frames.get('first_image')).toEqual(first)
-    expect(getStudioVideoModel(request.model, groupName)?.audio).toBe(false)
-    const perSecond = await buildStudioVideoRequest({ ...request, groupName: '【sendance】特价2.0/2.5 - 按秒计费' }) as FormData
-    expect(perSecond.get('generate_audio')).toBe('true')
+    expect(getStudioVideoModel(request.model, request.groupId)?.audio).toBe(false)
+    const otherGroup = await buildStudioVideoRequest({ ...request, groupId: 64 }) as FormData
+    expect(otherGroup.get('generate_audio')).toBe('true')
   })
 
   it('按次计费的 Seedance 2.5 将本地素材和网络链接按原顺序提交为 JSON URL 数组', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ id: 'video_test' })))
     await expect(createStudioVideo('studio-key', {
-      ...input, model: 'seedance2.5', groupName: '【sendance】特价2.0/2.5 - 按次计费',
+      ...input, model: 'seedance2.5', groupId: 63,
       first: undefined, last: undefined, seconds: 30, prompt: '用@图片2和@视频1，参考@音频1',
       references: {
         image: ['https://example.com/cover.jpg?token=abc', first],
@@ -82,7 +81,7 @@ describe('Studio video', () => {
 
   it('校验按次线路的网络素材协议及数量', async () => {
     const request = {
-      ...input, model: 'seedance2.5', groupName: '【sendance】特价2.0/2.5 - 按次计费',
+      ...input, model: 'seedance2.5', groupId: 63,
       first: undefined, last: undefined,
     }
     await expect(buildStudioVideoRequest({
@@ -95,7 +94,7 @@ describe('Studio video', () => {
 
   it('Seedance 按秒保留图片、视频、音频链接及混合素材的顺序', async () => {
     const request = {
-      ...input, model: 'sdtj-2.5-720p', groupName: '【sendance】特价2.0/2.5 - 按秒计费',
+      ...input, model: 'sdtj-2.5-720p',
       first: undefined, last: undefined, prompt: '参考@图片2和@视频1',
     }
     const body = await buildStudioVideoRequest({

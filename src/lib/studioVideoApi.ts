@@ -10,6 +10,7 @@ const KLING_MODELS: Readonly<Record<string, { seconds: number[]; audio?: boolean
 }
 
 const KLING_SIZES: Record<string, string> = { '16:9': '1280x720', '9:16': '720x1280', '1:1': '720x720' }
+const SEEDANCE_PER_REQUEST_GROUP_ID = 63
 
 interface StudioVideoModel {
   family: 'kling' | 'veo' | 'omni' | 'seedance'
@@ -26,7 +27,7 @@ interface StudioVideoModel {
   seedancePerRequest?: boolean
 }
 
-export function getStudioVideoModel(id: string, groupName?: string): StudioVideoModel | null {
+export function getStudioVideoModel(id: string, groupId?: number): StudioVideoModel | null {
   const model = id.toLowerCase()
   if (model === 'kling-v2.6-motion-control') return {
     family: 'kling', seconds: [], ratios: [], resolutions: ['720p'],
@@ -53,7 +54,7 @@ export function getStudioVideoModel(id: string, groupName?: string): StudioVideo
     referenceLimits: { image: 7 },
   }
   const seedanceTier = /^sdtj-2\.[05]-(480p|720p|1080p|4k)$/.exec(model)?.[1]
-  const seedancePerRequest = model === 'seedance2.5' && groupName === '【sendance】特价2.0/2.5 - 按次计费'
+  const seedancePerRequest = model === 'seedance2.5' && groupId === SEEDANCE_PER_REQUEST_GROUP_ID
   if (seedanceTier || /^seedance2\.[05]$/.test(model)) return {
     family: 'seedance' as const, seconds: Array.from({ length: 12 }, (_, i) => i + 4),
     ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '4:5', '5:4', '21:9', '9:21', 'adaptive'],
@@ -92,7 +93,7 @@ export function getStudioVideoReferenceError(options: StudioVideoModel, kind: St
 
 export interface StudioVideoInput {
   model: string
-  groupName?: string
+  groupId?: number
   prompt: string
   seconds: number
   ratio: string
@@ -108,7 +109,7 @@ function studioVideoSourceUrl(source: StudioVideoReferenceSource) {
 }
 
 export async function buildStudioVideoRequest(input: StudioVideoInput) {
-  const options = getStudioVideoModel(input.model, input.groupName)
+  const options = getStudioVideoModel(input.model, input.groupId)
   if (!options) throw new Error('请选择支持的视频模型')
   const { first, last } = input
   // Omni 的单张普通参考图也接受既有的 first 参数。
