@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { STUDIO_VIDEO_REFERENCE_ACCEPT } from '../lib/studioVideoReferences'
+import { STUDIO_VIDEO_REFERENCE_ACCEPT, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind } from '../lib/studioVideoReferences'
 
 export function VideoPromptInput({ value, onChange, mentions, className }: {
   value: string
   onChange: (value: string) => void
-  mentions: { label: string; file: File }[]
+  mentions: { label: string; name: string }[]
   className: string
 }) {
   const input = useRef<HTMLTextAreaElement>(null)
@@ -12,7 +12,7 @@ export function VideoPromptInput({ value, onChange, mentions, className }: {
   const listId = useId()
   const [mention, setMention] = useState<{ start: number; end: number; query: string }>()
   const [highlight, setHighlight] = useState(0)
-  const choices = mention ? mentions.filter((item) => item.label.includes(mention.query) || item.file.name.toLowerCase().includes(mention.query.toLowerCase())) : []
+  const choices = mention ? mentions.filter((item) => item.label.includes(mention.query) || item.name.toLowerCase().includes(mention.query.toLowerCase())) : []
   const selected = Math.min(highlight, choices.length - 1)
 
   useEffect(() => {
@@ -72,7 +72,7 @@ export function VideoPromptInput({ value, onChange, mentions, className }: {
           <button key={item.label} id={`${listId}-${index}`} type="button" tabIndex={-1} role="option" aria-selected={index === selected}
             onPointerDown={(event) => event.preventDefault()} onClick={() => insertMention(item.label)}
             className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm ${index === selected ? 'bg-blue-50 dark:bg-blue-500/20' : 'hover:bg-gray-50 dark:hover:bg-white/[0.06]'}`}>
-            <span className="shrink-0 font-medium">{item.label}</span><span className="truncate text-xs text-gray-500">{item.file.name}</span>
+            <span className="shrink-0 font-medium">{item.label}</span><span className="truncate text-xs text-gray-500">{item.name}</span>
           </button>
         ))}
       </div>}
@@ -80,30 +80,63 @@ export function VideoPromptInput({ value, onChange, mentions, className }: {
   )
 }
 
-export function VideoReferenceUpload({ items, hint, onAdd, onRemove }: {
-  items: { label: string; file: File }[]
+export function VideoReferenceUpload({ items, hint, onAdd, onAddLink, onRemove }: {
+  items: { label: string; name: string }[]
   hint: string
   onAdd: (files: File[]) => void
+  onAddLink?: (kind: StudioVideoReferenceKind, link: string) => boolean
   onRemove: (index: number) => void
 }) {
   const hintId = useId()
+  const linkId = useId()
+  const [linkOpen, setLinkOpen] = useState(false)
+  const [linkKind, setLinkKind] = useState<StudioVideoReferenceKind>('image')
+  const [link, setLink] = useState('')
+  const addLink = () => {
+    if (onAddLink?.(linkKind, link.trim())) {
+      setLink('')
+      setLinkOpen(false)
+    }
+  }
   return (
     <div className="min-w-0 rounded-xl border border-dashed border-gray-300 px-3 py-2 dark:border-white/[0.14]">
-      <label className="flex min-w-0 cursor-pointer items-center justify-between gap-2 rounded text-sm font-medium focus-within:outline focus-within:outline-2 focus-within:outline-blue-500">
-        <span>参考素材{items.length > 0 && <span className="ml-2 text-xs font-normal text-gray-500">{items.length} 个</span>}</span>
-        <span className="text-xs font-medium text-blue-600 dark:text-blue-400">上传</span>
-        <input type="file" aria-label="上传参考素材" aria-describedby={hintId} className="sr-only" accept={STUDIO_VIDEO_REFERENCE_ACCEPT} multiple
-          onChange={(event) => {
-            onAdd(Array.from(event.currentTarget.files ?? []))
-            event.currentTarget.value = ''
-          }} />
-      </label>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-medium">参考素材{items.length > 0 && <span className="ml-2 text-xs font-normal text-gray-500">{items.length} 个</span>}</span>
+        <div className="flex items-center gap-3 text-xs font-medium text-blue-600 dark:text-blue-400">
+          <label className="cursor-pointer rounded focus-within:outline focus-within:outline-2 focus-within:outline-blue-500">
+            {onAddLink ? '上传文件' : '上传'}
+            <input type="file" aria-label="上传参考素材" aria-describedby={hintId} className="sr-only" accept={STUDIO_VIDEO_REFERENCE_ACCEPT} multiple
+              onChange={(event) => {
+                onAdd(Array.from(event.currentTarget.files ?? []))
+                event.currentTarget.value = ''
+              }} />
+          </label>
+          {onAddLink && <button type="button" aria-expanded={linkOpen} aria-controls={linkId} onClick={() => setLinkOpen(!linkOpen)}>添加链接</button>}
+        </div>
+      </div>
       <p id={hintId} className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{hint}</p>
+      {onAddLink && linkOpen && <div id={linkId} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+        <select aria-label="链接素材类型" value={linkKind}
+          onChange={(event) => setLinkKind(event.currentTarget.value as StudioVideoReferenceKind)}
+          className="rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-white/[0.14] dark:bg-gray-900">
+          {STUDIO_VIDEO_REFERENCE_KINDS.map((kind) => <option key={kind} value={kind}>{STUDIO_VIDEO_REFERENCE_TYPES[kind].label}</option>)}
+        </select>
+        <input aria-label="参考素材链接" type="text" inputMode="url" value={link} placeholder="https://…"
+          onChange={(event) => setLink(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              addLink()
+            }
+          }}
+          className="min-w-32 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-white/[0.14] dark:bg-gray-900" />
+        <button type="button" onClick={addLink} className="rounded-lg px-2 py-1.5 text-blue-600 dark:text-blue-400">添加</button>
+      </div>}
       {items.length > 0 && <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto">
-        {items.map(({ file, label }, index) => (
-          <li key={`${index}:${file.name}`} className="flex items-center gap-2 text-xs">
+        {items.map(({ name, label }, index) => (
+          <li key={`${index}:${name}`} className="flex items-center gap-2 text-xs">
             <span className="shrink-0 font-medium">{label.slice(1)}</span>
-            <span className="min-w-0 flex-1 truncate text-gray-500 dark:text-gray-400">{file.name}</span>
+            <span className="min-w-0 flex-1 truncate text-gray-500 dark:text-gray-400">{name}</span>
             <button type="button" aria-label={`移除${label.slice(1)}`} onClick={() => onRemove(index)} className="shrink-0 text-gray-500 hover:text-red-500">移除</button>
           </li>
         ))}

@@ -5,8 +5,9 @@ export const STUDIO_VIDEO_REFERENCE_TYPES = {
 }
 
 export type StudioVideoReferenceKind = keyof typeof STUDIO_VIDEO_REFERENCE_TYPES
-export type StudioVideoReferences = Partial<Record<StudioVideoReferenceKind, File[]>>
-export type StudioVideoReference = { kind: StudioVideoReferenceKind; file: File }
+export type StudioVideoReferenceSource = File | string
+export type StudioVideoReferences = Partial<Record<StudioVideoReferenceKind, StudioVideoReferenceSource[]>>
+export type StudioVideoReference = { kind: StudioVideoReferenceKind; source: StudioVideoReferenceSource }
 
 export const STUDIO_VIDEO_REFERENCE_KINDS = Object.keys(STUDIO_VIDEO_REFERENCE_TYPES) as StudioVideoReferenceKind[]
 export const STUDIO_VIDEO_REFERENCE_ACCEPT = STUDIO_VIDEO_REFERENCE_KINDS.map((kind) => STUDIO_VIDEO_REFERENCE_TYPES[kind].accept).join(',')

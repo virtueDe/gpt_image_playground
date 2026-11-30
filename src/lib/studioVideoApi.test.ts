@@ -56,6 +56,43 @@ describe('Studio video', () => {
     expect(perSecond.get('generate_audio')).toBe('true')
   })
 
+  it('按次计费的 Seedance 2.5 将本地素材和网络链接按原顺序提交为 JSON URL 数组', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ id: 'video_test' })))
+    await expect(createStudioVideo('studio-key', {
+      ...input, model: 'seedance2.5', groupName: '【sendance】特价2.0/2.5 - 按次计费',
+      first: undefined, last: undefined, seconds: 30, prompt: '用@图片2和@视频1，参考@音频1',
+      references: {
+        image: ['https://example.com/cover.jpg?token=abc', first],
+        video: ['https://example.com/clip.mp4'],
+        audio: [audio],
+      },
+    }, signal)).resolves.toBe('video_test')
+
+    const [path, init] = fetch.mock.calls[0]
+    expect(path).toBe('/v1/videos')
+    expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json')
+    expect(JSON.parse(String(init?.body))).toEqual({
+      model: 'seedance2.5', prompt: '用image_2（第2张参考图片）和video_1（第1段参考视频），参考audio_1（第1段参考音频）',
+      duration: 30, ratio: '16:9', resolution: '720p',
+      images: ['https://example.com/cover.jpg?token=abc', 'data:image/png;base64,Zmlyc3Q='],
+      videos: ['https://example.com/clip.mp4'],
+      audios: ['data:audio/mpeg;base64,YXVkaW8='],
+    })
+  })
+
+  it('校验按次线路的网络素材协议及数量', async () => {
+    const request = {
+      ...input, model: 'seedance2.5', groupName: '【sendance】特价2.0/2.5 - 按次计费',
+      first: undefined, last: undefined,
+    }
+    await expect(buildStudioVideoRequest({
+      ...request, references: { image: ['file:///local.png'] },
+    })).rejects.toThrow('HTTP 或 HTTPS')
+    await expect(buildStudioVideoRequest({
+      ...request, references: { audio: Array.from({ length: 11 }, () => audio) },
+    })).rejects.toThrow('最多支持 10 个参考音频')
+  })
+
   it('按模型拒绝不受支持的时长和尾帧', async () => {
     await expect(buildStudioVideoRequest({ ...input, model: 'veo-3.1-fast' })).rejects.toThrow('时长')
     await expect(buildStudioVideoRequest({ ...input, seconds: 31 })).rejects.toThrow('时长')

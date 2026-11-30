@@ -64,24 +64,24 @@ function VideoComposer({ config, submit, submitting }: {
 
   const usingReferences = !options.last || !frameMode
   const currentReferences: StudioVideoReferences = {}
-  const items = usingReferences ? references.map(({ kind, file }) => {
-    const files = currentReferences[kind] ??= []
-    const number = files.push(file)
-    return { label: `@${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${number}`, file, kind, number }
+  const items = usingReferences ? references.map(({ kind, source }) => {
+    const sources = currentReferences[kind] ??= []
+    const number = sources.push(source)
+    return { label: `@${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${number}`, name: typeof source === 'string' ? source : source.name, source, kind, number }
   }) : []
   let referenceError = ''
   for (const item of items) {
-    const error = getStudioVideoReferenceError(options, item.kind, item.number, item.file)
+    const error = getStudioVideoReferenceError(options, item.kind, item.number, item.source)
     if (error) {
-      referenceError = `${item.file.name}：${error}`
+      referenceError = `${item.label.slice(1)}：${error}`
       break
     }
   }
   const firstFrame = options.first && !usingReferences ? first : undefined
   const lastFrame = options.last && firstFrame ? last : undefined
   const mentions = usingReferences ? items : [
-    ...(firstFrame ? [{ label: '@首帧', file: firstFrame }] : []),
-    ...(lastFrame ? [{ label: '@尾帧', file: lastFrame }] : []),
+    ...(firstFrame ? [{ label: '@首帧', name: firstFrame.name }] : []),
+    ...(lastFrame ? [{ label: '@尾帧', name: lastFrame.name }] : []),
   ]
   const motion = options.referenceMode === 'motion'
   const firstReference = options.referenceMode === 'first_frame'
@@ -111,7 +111,7 @@ function VideoComposer({ config, submit, submitting }: {
         error ||= `${file.name}：${fileError}`
         continue
       }
-      next.push({ kind, file })
+      next.push({ kind, source: file })
       counts[kind] += 1
     }
     setReferences(next)
@@ -150,12 +150,20 @@ function VideoComposer({ config, submit, submitting }: {
         ))}
       </div>}
       {usingReferences ? (
-        <VideoReferenceUpload items={items} hint={referenceHint} onAdd={uploadReferences} onRemove={(index) => {
-          const item = items[index]
-          setReferences(references.filter((_, position) => position !== index))
-          setPrompt((value) => removeStudioVideoMention(value, item.kind, item.number))
-          setMediaError('')
-        }} />
+        <VideoReferenceUpload items={items} hint={referenceHint} onAdd={uploadReferences}
+          onAddLink={options.referenceUrls ? (kind, link) => {
+            const error = getStudioVideoReferenceError(options, kind, (currentReferences[kind]?.length ?? 0) + 1, link)
+            setMediaError(error)
+            if (error) return false
+            setReferences((current) => [...current, { kind, source: link }])
+            return true
+          } : undefined}
+          onRemove={(index) => {
+            const item = items[index]
+            setReferences(references.filter((_, position) => position !== index))
+            setPrompt((value) => removeStudioVideoMention(value, item.kind, item.number))
+            setMediaError('')
+          }} />
       ) : options.first && (
         <div className="grid grid-cols-2 gap-3">
           <FrameUpload label={options.needsFirst ? '首帧（必填）' : '首帧'} file={firstFrame}
