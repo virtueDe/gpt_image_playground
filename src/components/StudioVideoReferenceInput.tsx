@@ -43,7 +43,7 @@ export function VideoPromptInput({ value, onChange, mentions, className }: {
   return (
     <div className="relative">
       <textarea ref={input} aria-label="视频提示词" placeholder={mentions.length ? '描述主体、动作和镜头，输入 @ 引用素材…' : '描述主体、动作和镜头…'}
-        rows={3} required value={value} className={className} aria-autocomplete="list"
+        rows={2} required value={value} className={className} aria-autocomplete="list"
         aria-controls={choices.length ? listId : undefined} aria-activedescendant={selected >= 0 ? `${listId}-${selected}` : undefined}
         onChange={(event) => {
           onChange(event.target.value)
@@ -67,7 +67,7 @@ export function VideoPromptInput({ value, onChange, mentions, className }: {
             insertMention(choices[selected].label)
           }
         }} />
-      {choices.length > 0 && <div ref={list} id={listId} role="listbox" aria-label="引用素材" className="absolute left-0 top-full z-10 max-h-48 w-full max-w-sm overflow-y-auto rounded-xl border border-gray-200 bg-white p-1 shadow-lg dark:border-white/[0.12] dark:bg-gray-900">
+      {choices.length > 0 && <div ref={list} id={listId} role="listbox" aria-label="引用素材" className="absolute bottom-full left-0 z-10 mb-1.5 max-h-48 w-full max-w-sm overflow-y-auto rounded-xl border border-gray-200 bg-white p-1 shadow-lg dark:border-white/[0.12] dark:bg-gray-900">
         {choices.map((item, index) => (
           <button key={item.label} id={`${listId}-${index}`} type="button" tabIndex={-1} role="option" aria-selected={index === selected}
             onPointerDown={(event) => event.preventDefault()} onClick={() => insertMention(item.label)}

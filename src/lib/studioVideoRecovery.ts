@@ -22,6 +22,10 @@ export function saveStudioVideoRecovery(task: StudioVideoRecovery) {
   localStorage.setItem(storageKey(keyId, remoteId), JSON.stringify({ keyId, remoteId, createdAt, model, prompt, outcome, error }))
 }
 
+export function removeStudioVideoRecovery(keyId: number, remoteId: string) {
+  localStorage.removeItem(storageKey(keyId, remoteId))
+}
+
 export function clearStudioVideoRecoveries() {
   for (const key of Object.keys(localStorage)) {
     if (key.startsWith(PREFIX)) localStorage.removeItem(key)

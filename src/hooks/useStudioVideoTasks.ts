@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { EligibleSub2APIStudioKey } from '../lib/sub2apiStudio'
 import { createStudioVideo, loadStudioVideoContent, queryStudioVideo, StudioVideoHttpError, type StudioVideoInput } from '../lib/studioVideoApi'
-import { loadStudioVideoRecoveries, saveStudioVideoRecovery, STUDIO_VIDEO_TASKS_CLEARED, type StudioVideoRecovery } from '../lib/studioVideoRecovery'
+import { loadStudioVideoRecoveries, removeStudioVideoRecovery, saveStudioVideoRecovery, STUDIO_VIDEO_TASKS_CLEARED, type StudioVideoRecovery } from '../lib/studioVideoRecovery'
 
 interface VideoTask {
   localId: number
@@ -32,19 +32,19 @@ function persistRecovery(record: StudioVideoRecovery, reportError: (message: str
 export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boolean) {
   const [tasks, setTasks] = useState<VideoTask[]>([])
   const active = useRef(new Map<number, AbortController>())
-  const lookup = useRef(new Set<string>())
-  const urls = useRef(new Set<string>())
+  const recoveryIds = useRef(new Map<number, Pick<StudioVideoRecovery, 'keyId' | 'remoteId'>>())
+  const urls = useRef(new Map<number, string>())
   const nextId = useRef(0)
-  const submitting = useRef(false)
+  const submitting = useRef<number | null>(null)
   const [storageError, setStorageError] = useState('')
 
   useEffect(() => {
     const reset = () => {
       for (const controller of active.current.values()) controller.abort()
       active.current.clear()
-      lookup.current.clear()
-      submitting.current = false
-      for (const url of urls.current) URL.revokeObjectURL(url)
+      recoveryIds.current.clear()
+      submitting.current = null
+      for (const url of urls.current.values()) URL.revokeObjectURL(url)
       urls.current.clear()
     }
     const onClear = () => {
@@ -74,11 +74,11 @@ export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boo
         try {
           id = await createStudioVideo(key, input, signal)
           signal.throwIfAborted()
-          lookup.current.add(`${task.keyId}:${id}`)
+          recoveryIds.current.set(task.localId, { keyId: task.keyId, remoteId: id })
           persistRecovery({ ...task, remoteId: id }, setStorageError)
           update(task.localId, { remoteId: id, status: 'queued' })
         } finally {
-          if (active.current.get(task.localId) === controller) submitting.current = false
+          if (submitting.current === task.localId) submitting.current = null
         }
       }
       if (!id) return
@@ -109,7 +109,7 @@ export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boo
               const blob = await loadStudioVideoContent(key, id, signal)
               signal.throwIfAborted()
               const url = URL.createObjectURL(blob)
-              urls.current.add(url)
+              urls.current.set(task.localId, url)
               update(task.localId, { url, blob, status: 'completed' })
               persistRecovery({ ...task, remoteId: id, model, outcome: 'completed' }, setStorageError)
             } catch (error) {
@@ -159,12 +159,13 @@ export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boo
       setStorageError('无法读取已保存的视频任务，可使用任务 ID 查询。')
       return
     }
+    const knownIds = new Set(Array.from(recoveryIds.current.values(), (record) => `${record.keyId}:${record.remoteId}`))
     for (const record of records) {
       const key = byId.get(record.keyId)
       const identity = `${record.keyId}:${record.remoteId}`
-      if (!key || lookup.current.has(identity)) continue
-      lookup.current.add(identity)
+      if (!key || knownIds.has(identity)) continue
       const task: VideoTask = { ...record, localId: ++nextId.current, status: record.outcome ?? 'queued' }
+      recoveryIds.current.set(task.localId, record)
       setTasks((previous) => [task, ...previous.filter((item) => item.keyId !== task.keyId || item.remoteId !== task.remoteId)])
       if (!record.outcome) void run(task, key)
     }
@@ -174,17 +175,16 @@ export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boo
     tasks: tasks.filter((task) => keys.some((key) => key.id === task.keyId)),
     storageError,
     submit: (key: EligibleSub2APIStudioKey, input: StudioVideoInput) => {
-      if (submitting.current) return
-      submitting.current = true
+      if (submitting.current !== null) return
       const task: VideoTask = { localId: ++nextId.current, keyId: key.id, createdAt: Date.now(), model: input.model, prompt: input.prompt.trim(), status: 'submitting' }
+      submitting.current = task.localId
       setTasks((previous) => [task, ...previous])
       void run(task, key.key, input)
     },
     resume: (key: EligibleSub2APIStudioKey, remoteId: string) => {
-      const identity = `${key.id}:${remoteId}`
-      if (lookup.current.has(identity)) return
-      lookup.current.add(identity)
+      if (Array.from(recoveryIds.current.values()).some((record) => record.keyId === key.id && record.remoteId === remoteId)) return
       const task: VideoTask = { localId: ++nextId.current, createdAt: Date.now(), keyId: key.id, remoteId, model: '', prompt: '', status: 'queued' }
+      recoveryIds.current.set(task.localId, { keyId: key.id, remoteId })
       setTasks((previous) => [task, ...previous])
       persistRecovery({ ...task, remoteId }, setStorageError)
       void run(task, key.key)
@@ -192,9 +192,31 @@ export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boo
     retry: (task: VideoTask) => {
       const key = keys.find((item) => item.id === task.keyId)?.key
       if (!key || !task.remoteId || active.current.has(task.localId)) return
-      if (task.blob && task.url && urls.current.delete(task.url)) URL.revokeObjectURL(task.url)
+      if (task.url && urls.current.delete(task.localId)) URL.revokeObjectURL(task.url)
       update(task.localId, { status: 'queued', error: undefined, url: undefined, blob: undefined })
       void run(task, key)
+    },
+    remove: (localId: number) => {
+      const identity = recoveryIds.current.get(localId)
+      if (identity) {
+        try {
+          removeStudioVideoRecovery(identity.keyId, identity.remoteId)
+        } catch (error) {
+          console.warn('删除视频任务恢复信息失败', error)
+          return false
+        }
+        recoveryIds.current.delete(localId)
+      }
+      active.current.get(localId)?.abort()
+      active.current.delete(localId)
+      if (submitting.current === localId) submitting.current = null
+      const url = urls.current.get(localId)
+      if (url) {
+        URL.revokeObjectURL(url)
+        urls.current.delete(localId)
+      }
+      setTasks((previous) => previous.filter((task) => task.localId !== localId))
+      return true
     },
   }
 }
