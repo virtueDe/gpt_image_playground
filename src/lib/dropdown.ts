@@ -10,12 +10,12 @@ export const DROPDOWN_PANEL_CLASS = 'flex flex-col overflow-hidden rounded-xl bo
 // 内层自己按外壳内圆角（12px 减 1px 边框）裁切
 export const DROPDOWN_SCROLL_CLASS = 'custom-scrollbar ios-rounded-scroll-fix min-h-0 overflow-y-auto rounded-[11px]'
 
-// 触发器上下方可用于展开菜单的高度，受视口和所有会裁切内容的祖先容器限制
-export function getDropdownSpace(trigger: HTMLElement) {
+// 渲染在视口中的菜单只受视口高度限制
+export function getDropdownSpace(trigger: HTMLElement, { viewportOnly = false } = {}) {
   const rect = trigger.getBoundingClientRect()
   let below = window.innerHeight - rect.bottom - DROPDOWN_GAP_PX
   let above = rect.top - DROPDOWN_GAP_PX
-  let parent = trigger.parentElement
+  let parent = viewportOnly ? null : trigger.parentElement
 
   while (parent && parent !== document.body) {
     const style = window.getComputedStyle(parent)

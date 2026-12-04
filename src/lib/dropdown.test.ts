@@ -33,6 +33,7 @@ describe('dropdown', () => {
     setRect(trigger, 300, 340)
 
     expect(getDropdownSpace(trigger)).toEqual({ above: 92, below: 152 })
+    expect(getDropdownSpace(trigger, { viewportOnly: true })).toEqual({ above: 292, below: 452 })
   })
 
   it('最大高度取下方空间，并限制在上限与 0 之间', () => {

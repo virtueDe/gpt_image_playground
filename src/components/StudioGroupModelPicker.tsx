@@ -11,13 +11,14 @@ interface StudioGroupModelPickerProps {
   error?: string
   disabled?: boolean
   compact?: boolean
+  menuInViewport?: boolean
   selectKey: (id: number) => void
   selectModel: (model: string) => void
 }
 
 const SELECT_CLASS = 'border border-gray-200/70 bg-white/70 text-gray-700 shadow-sm dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-gray-200'
 
-export default function StudioGroupModelPicker({ label, keys, keyId, model, models, loading, error, disabled, compact, selectKey, selectModel }: StudioGroupModelPickerProps) {
+export default function StudioGroupModelPicker({ label, keys, keyId, model, models, loading, error, disabled, compact, menuInViewport, selectKey, selectModel }: StudioGroupModelPickerProps) {
   const selectClass = `${SELECT_CLASS} ${compact ? 'h-8 rounded-lg px-2 text-sm' : 'h-10 rounded-xl px-3 text-sm'}`
   const labelClass = `block text-xs text-gray-500 dark:text-gray-400 ${compact ? 'mb-0.5' : 'mb-1'}`
   return (
@@ -27,13 +28,13 @@ export default function StudioGroupModelPicker({ label, keys, keyId, model, mode
           <span className={labelClass}>{label}分组</span>
           <Select value={keyId ?? '暂无可用分组'} onChange={(value) => selectKey(Number(value))}
             options={keys.map((key) => ({ label: `${key.groupName} · ${key.name}`, value: key.id }))}
-            disabled={disabled || !keys.length} className={selectClass} showValueTooltips />
+            disabled={disabled || !keys.length} className={selectClass} showValueTooltips menuInViewport={menuInViewport} />
         </div>
         <div className="min-w-0" role="group" aria-label={`${label}模型`}>
           <span className={labelClass}>{label}模型</span>
           <Select value={model || '请选择模型'} onChange={(value) => selectModel(String(value))}
             options={models.map((id) => ({ label: id, value: id }))}
-            disabled={disabled || loading || !models.length} className={selectClass} showValueTooltips />
+            disabled={disabled || loading || !models.length} className={selectClass} showValueTooltips menuInViewport={menuInViewport} />
         </div>
       </div>
       {loading && <p role="status" className="text-xs text-gray-500">正在获取模型…</p>}

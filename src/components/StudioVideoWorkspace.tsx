@@ -76,7 +76,7 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   const [frameMode, setFrameMode] = useState(false)
   const [references, setReferences] = useState<StudioVideoReference[]>([])
   const [mediaError, setMediaError] = useState('')
-  const modelPicker = <StudioGroupModelPicker label="视频" {...config} compact />
+  const modelPicker = <StudioGroupModelPicker label="视频" {...config} compact menuInViewport />
   const syncButton = config.error && <button type="button" onClick={onSync} className={SECONDARY}>重新同步</button>
   if (!options || !key) return <div className={SETTINGS_SCROLL}>{modelPicker}{syncButton}</div>
 
@@ -164,7 +164,7 @@ function VideoComposer({ config, submit, submitting, onSync }: {
             ].map((field) => (
               <div key={field.label} role="group" aria-label={field.label} className="w-[4.75rem]">
                 <span className="mb-0.5 block text-xs text-gray-500 dark:text-gray-400">{field.label}</span>
-                <Select value={field.value} options={field.options} onChange={field.change} disabled={field.options.length === 1} className={`${FIELD} h-8`} />
+                <Select value={field.value} options={field.options} onChange={field.change} disabled={field.options.length === 1} className={`${FIELD} h-8`} menuInViewport />
               </div>
             ))}
             {options.audio && <label className="flex h-8 items-center gap-1.5 text-xs"><input type="checkbox" checked={audio || klingReferences} disabled={klingReferences} onChange={(event) => setAudio(event.target.checked)} />生成声音</label>}
