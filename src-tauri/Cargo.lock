@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "gpt-image-playground"
-version = "0.9.8-studio.12"
+version = "0.9.8-studio.13"
 dependencies = [
  "base64 0.22.1",
  "log",
