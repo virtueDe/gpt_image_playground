@@ -6,6 +6,11 @@ const first = new File(['first'], 'first.png', { type: 'image/png' })
 const last = new File(['last'], 'last.webp', { type: 'image/webp' })
 const video = new File(['video'], 'clip.mp4', { type: 'video/mp4' })
 const audio = new File(['audio'], 'beat.mp3', { type: 'audio/mpeg' })
+const firstUrl = 'https://storage.example/first.png'
+const lastUrl = 'https://storage.example/last.webp'
+const videoUrl = 'https://storage.example/clip.mp4'
+const audioUrl = 'https://storage.example/beat.mp3'
+const upload = async (file: File) => `https://storage.example/${file.name}`
 const input = { model: 'kling-v4.0', prompt: '镜头推进', seconds: 5, ratio: '16:9', resolution: '720p', audio: true, first, last }
 const signal = new AbortController().signal
 
@@ -61,17 +66,21 @@ describe('Studio video', () => {
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/v1/studio/video-assets'])
   })
 
-  it('用分组 ID 决定是否上传本地素材', async () => {
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ id: 'video_other' }))
-    await createStudioVideo('test-key', { ...input, model: 'sd-2.0-fast', groupId: 63 }, signal)
+  it('其他视频分组也先上传本地素材，已有地址和文生视频直接提交', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (path) =>
+      path === '/v1/studio/video-assets'
+        ? Response.json({ url: 'https://storage.example/frame.png' }, { status: 201 })
+        : Response.json({ id: 'video_other' }),
+    )
+    await createStudioVideo('test-key', { ...input, model: 'sd-2.0-fast', groupId: 62, last: undefined }, signal)
     const link = 'https://example.com/existing.webp'
     await createStudioVideo('test-key', { ...input, model: 'sd-2.0-fast', groupId: 64, first: link, last: undefined }, signal)
     await createStudioVideo('test-key', { ...input, model: 'sd-2.0-fast', groupId: 64, first: undefined, last: undefined }, signal)
 
-    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/v1/videos', '/v1/videos', '/v1/videos'])
-    expect(fetchMock.mock.calls[0][1]?.body).toBeInstanceOf(FormData)
-    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject({ first_image: link })
-    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({ duration: 5 })
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(['/v1/studio/video-assets', '/v1/videos', '/v1/videos', '/v1/videos'])
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toMatchObject({ first_image: 'https://storage.example/frame.png' })
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toMatchObject({ first_image: link })
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toMatchObject({ duration: 5 })
   })
 
   it('生成参数有误时不上传素材', async () => {
@@ -82,20 +91,19 @@ describe('Studio video', () => {
   })
 
   it('按各供应商协议编码首尾帧、时长和画幅', async () => {
-    const kling = await buildStudioVideoRequest(input)
+    const kling = await buildStudioVideoRequest(input, upload)
     expect(JSON.parse(String(kling))).toEqual({
       model: 'kling-v4.0', prompt: '镜头推进', seconds: '5', size: '1280x720', audio: true,
-      input_reference: 'data:image/png;base64,Zmlyc3Q=', last_frame_image: 'data:image/webp;base64,bGFzdA==',
+      input_reference: firstUrl, last_frame_image: lastUrl,
     })
-    const veo = await buildStudioVideoRequest({ ...input, model: 'veo-3.1-fast', seconds: 8, ratio: '9:16', resolution: '1080p' })
+    const veo = await buildStudioVideoRequest({ ...input, model: 'veo-3.1-fast', seconds: 8, ratio: '9:16', resolution: '1080p' }, upload)
     expect(JSON.parse(String(veo))).toEqual({
       model: 'veo-3.1-fast', prompt: '镜头推进', duration: 8, aspect_ratio: '9:16', resolution: '1080p',
-      reference_images: [{ url: 'data:image/png;base64,Zmlyc3Q=', role: 'first_frame' }, { url: 'data:image/webp;base64,bGFzdA==', role: 'last_frame' }],
+      reference_images: [{ url: firstUrl, role: 'first_frame' }, { url: lastUrl, role: 'last_frame' }],
     })
-    const seedance = await buildStudioVideoRequest({ ...input, model: 'sdtj-2.0-720p', ratio: 'adaptive' })
-    expect(seedance).toBeInstanceOf(FormData)
-    expect(Object.fromEntries((seedance as FormData).entries())).toEqual({
-      model: 'sdtj-2.0-720p', prompt: '镜头推进', duration: '5', ratio: 'adaptive', resolution: '720p', generate_audio: 'true', first_image: first, last_image: last,
+    const seedance = await buildStudioVideoRequest({ ...input, model: 'sdtj-2.0-720p', ratio: 'adaptive' }, upload)
+    expect(JSON.parse(seedance)).toEqual({
+      model: 'sdtj-2.0-720p', prompt: '镜头推进', duration: 5, ratio: 'adaptive', resolution: '720p', generate_audio: true, first_image: firstUrl, last_image: lastUrl,
     })
   })
 
@@ -104,9 +112,9 @@ describe('Studio video', () => {
     expect(JSON.parse(String(textOnly))).toEqual({
       model: 'seedance2.5', prompt: '镜头推进', duration: 5, ratio: '16:9', resolution: '2160p', generate_audio: true,
     })
-    const frames = await buildStudioVideoRequest({ ...input, model: 'seedance2.0', resolution: '480p' })
-    expect(Object.fromEntries((frames as FormData).entries())).toMatchObject({
-      model: 'seedance2.0', resolution: '480p', first_image: first, last_image: last,
+    const frames = await buildStudioVideoRequest({ ...input, model: 'seedance2.0', resolution: '480p' }, upload)
+    expect(JSON.parse(frames)).toMatchObject({
+      model: 'seedance2.0', resolution: '480p', first_image: firstUrl, last_image: lastUrl,
     })
   })
 
@@ -128,22 +136,31 @@ describe('Studio video', () => {
     }
   })
 
-  it('按次计费的 Seedance 2.5 按分组 ID 使用上游默认音频行为', async () => {
+  it('第 63 组固定 720p，使用 v2 字段并限制为普通参考素材', async () => {
     const request = { ...input, model: 'seedance2.5', seconds: 30, groupId: 63 }
     const textOnly = await buildStudioVideoRequest({ ...request, audio: false, first: undefined, last: undefined })
     expect(JSON.parse(String(textOnly))).toEqual({
-      model: 'seedance2.5', prompt: '镜头推进', duration: 30, ratio: '16:9', resolution: '720p',
+      model: 'seedance2.5', prompt: '镜头推进', duration: 30, aspect_ratio: '16:9', resolution: '720p',
     })
-    const frames = await buildStudioVideoRequest(request) as FormData
-    expect(frames.has('generate_audio')).toBe(false)
-    expect(frames.get('first_image')).toEqual(first)
-    expect(getStudioVideoModel(request.model, request.groupId)?.audio).toBe(false)
-    const otherGroup = await buildStudioVideoRequest({ ...request, groupId: 65 }) as FormData
-    expect(otherGroup.get('generate_audio')).toBe('true')
+    await expect(buildStudioVideoRequest({ ...request, last: undefined })).rejects.toThrow('不支持首帧')
+    await expect(buildStudioVideoRequest(request)).rejects.toThrow('支持首尾帧的模型')
+    expect(getStudioVideoModel(request.model, request.groupId)).toMatchObject({
+      audio: false, first: false, last: false, resolutions: ['720p'],
+      ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'],
+    })
+    const otherGroup = await buildStudioVideoRequest({ ...request, groupId: 65 }, upload)
+    expect(JSON.parse(otherGroup)).toMatchObject({ duration: 30, ratio: '16:9', generate_audio: true })
   })
 
-  it('按次计费的 Seedance 2.5 将本地素材和网络链接按原顺序提交为 JSON URL 数组', async () => {
-    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ id: 'video_test' })))
+  it('第 63 组上传本地素材并按原顺序提交带角色的 HTTPS 地址', async () => {
+    const taskId = 'video_a2xpbmc6cGFzc3Rocm91Z2g6MjM4Oi92Mi92aWRlb3M6dGFza19leGFtcGxl'
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ url: 'https://storage.example/first.png' }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({ url: 'https://storage.example/beat.mp3' }, { status: 201 }))
+      .mockResolvedValueOnce(Response.json({ id: taskId, status: 'queued', status_url: '/v2/videos/upstream-id' }))
+      .mockResolvedValueOnce(Response.json({
+        id: taskId, status: 'completed', progress: 100, model: 'seedance2.5', video_url: videoUrl,
+      }))
     await expect(createStudioVideo('studio-key', {
       ...input, model: 'seedance2.5', groupId: 63,
       first: undefined, last: undefined, seconds: 30, prompt: '用@图片2和@视频1，参考@音频1',
@@ -152,18 +169,28 @@ describe('Studio video', () => {
         video: ['https://example.com/clip.mp4'],
         audio: [audio],
       },
-    }, signal)).resolves.toBe('video_test')
+    }, signal)).resolves.toBe(taskId)
 
-    const [path, init] = fetch.mock.calls[0]
+    expect(fetch.mock.calls.slice(0, 2).map(([path, init]) => [path, init?.body])).toEqual([
+      ['/v1/studio/video-assets', first], ['/v1/studio/video-assets', audio],
+    ])
+    const [path, init] = fetch.mock.calls[2]
     expect(path).toBe('/v1/videos')
     expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json')
     expect(JSON.parse(String(init?.body))).toEqual({
       model: 'seedance2.5', prompt: '用image_2（第2张参考图片）和video_1（第1段参考视频），参考audio_1（第1段参考音频）',
-      duration: 30, ratio: '16:9', resolution: '720p',
-      images: ['https://example.com/cover.jpg?token=abc', 'data:image/png;base64,Zmlyc3Q='],
-      videos: ['https://example.com/clip.mp4'],
-      audios: ['data:audio/mpeg;base64,YXVkaW8='],
+      duration: 30, aspect_ratio: '16:9', resolution: '720p',
+      media: [
+        { role: 'reference_image', url: 'https://example.com/cover.jpg?token=abc' },
+        { role: 'reference_image', url: 'https://storage.example/first.png' },
+        { role: 'reference_video', url: 'https://example.com/clip.mp4' },
+        { role: 'reference_audio', url: 'https://storage.example/beat.mp3' },
+      ],
     })
+    await expect(queryStudioVideo('studio-key', taskId, signal)).resolves.toMatchObject({
+      status: 'completed', progress: 100, model: 'seedance2.5', directUrl: videoUrl,
+    })
+    expect(fetch.mock.calls[3][0]).toBe(`/v1/videos/${taskId}`)
   })
 
   it('校验按次线路的网络素材协议及数量', async () => {
@@ -172,8 +199,8 @@ describe('Studio video', () => {
       first: undefined, last: undefined,
     }
     await expect(buildStudioVideoRequest({
-      ...request, references: { image: ['file:///local.png'] },
-    })).rejects.toThrow('HTTP 或 HTTPS')
+      ...request, references: { image: ['http://example.com/local.png'] },
+    })).rejects.toThrow('HTTPS')
     await expect(buildStudioVideoRequest({
       ...request, references: { audio: Array.from({ length: 11 }, () => audio) },
     })).rejects.toThrow('最多支持 10 个参考音频')
@@ -189,11 +216,11 @@ describe('Studio video', () => {
         image: [first, '  https://example.com/image?token=a%2Fb  '],
         video: ['https://example.com/clip.mp4'], audio: ['https://example.com/beat.mp3'],
       },
-    })
+    }, upload)
     expect(JSON.parse(String(body))).toMatchObject({
       prompt: '参考image_2（第2张参考图片）和video_1（第1段参考视频）',
       generate_audio: true,
-      referenceImages: ['data:image/png;base64,Zmlyc3Q=', 'https://example.com/image?token=a%2Fb'],
+      referenceImages: [firstUrl, 'https://example.com/image?token=a%2Fb'],
       referenceVideos: ['https://example.com/clip.mp4'],
       referenceAudios: ['https://example.com/beat.mp3'],
     })
@@ -216,10 +243,9 @@ describe('Studio video', () => {
 
   it.each(['kling-v4.0', 'veo-3.1-fast', 'sdtj-2.0-720p', 'seedance2.5'])('%s 接受首尾帧链接和本地文件混用', async (model) => {
     const url = 'https://example.com/first.png'
-    const lastUrl = 'data:image/webp;base64,bGFzdA=='
     const body = await buildStudioVideoRequest({
       ...input, model, prompt: '从@首帧过渡到@尾帧', first: url, seconds: model.startsWith('veo') ? 8 : 5,
-    })
+    }, upload)
     const frames = model.startsWith('kling') ? { input_reference: url, last_frame_image: lastUrl }
       : model.startsWith('veo') ? { reference_images: [{ url, role: 'first_frame' }, { url: lastUrl, role: 'last_frame' }] }
         : { first_image: url, last_image: lastUrl }
@@ -232,9 +258,9 @@ describe('Studio video', () => {
     const body = await buildStudioVideoRequest({
       ...input, model, seconds: kling ? 11 : 8, first: undefined, last: undefined, audio: false,
       references: { image: [url, first] },
-    })
+    }, upload)
     expect(JSON.parse(String(body))).toMatchObject({
-      reference_images: [url, 'data:image/png;base64,Zmlyc3Q='],
+      reference_images: [url, firstUrl],
       ...(kling ? { seconds: '11', ratio: '16:9', audio: true } : {}),
     })
   })
@@ -244,9 +270,9 @@ describe('Studio video', () => {
     const body = await buildStudioVideoRequest({
       ...input, model: 'kling-v2.6-motion-control', first: undefined, last: undefined,
       references: { image: [first], video: [url] },
-    })
+    }, upload)
     expect(JSON.parse(String(body))).toMatchObject({
-      input_reference: 'data:image/png;base64,Zmlyc3Q=', reference_video: url, orientation: 'FULL', keep_sound: true,
+      input_reference: firstUrl, reference_video: url, orientation: 'FULL', keep_sound: true,
     })
   })
 
@@ -269,47 +295,45 @@ describe('Studio video', () => {
   })
 
   it('按上传顺序提交 Seedance 的本地图片、视频和音频，并在提示词中标明素材', async () => {
-    const body = await buildStudioVideoRequest({
+    const body = JSON.parse(await buildStudioVideoRequest({
       ...input, model: 'seedance2.0', first: undefined, last: undefined, prompt: '让@图片2跟随＠视频1的动作，使用@音频1',
       references: { image: [first, last], video: [video], audio: [audio] },
-    }) as FormData
-    expect(body.getAll('referenceImages')).toEqual([first, last])
-    expect(body.getAll('referenceVideos')).toEqual([video])
-    expect(body.getAll('referenceAudios')).toEqual([audio])
-    expect(body.get('prompt')).toBe('让image_2（第2张参考图片）跟随video_1（第1段参考视频）的动作，使用audio_1（第1段参考音频）')
-    expect(body.has('first_image')).toBe(false)
+    }, upload))
+    expect(body).toMatchObject({
+      referenceImages: [firstUrl, lastUrl], referenceVideos: [videoUrl], referenceAudios: [audioUrl],
+      prompt: '让image_2（第2张参考图片）跟随video_1（第1段参考视频）的动作，使用audio_1（第1段参考音频）',
+    })
+    expect(body).not.toHaveProperty('first_image')
   })
 
   it('Kling 多图提交时长并开启音频，Google 多图以无首尾帧角色的数组提交', async () => {
     const refs = { ...input, first: undefined, last: undefined, prompt: '让@图片1动起来', references: { image: [first, last] } }
-    const kling = await buildStudioVideoRequest({ ...refs, seconds: 30, audio: false }) as FormData
-    expect(kling.getAll('reference_images[]')).toEqual([first, last])
-    expect(kling.get('seconds')).toBe('30')
-    expect(kling.get('audio')).toBe('true')
-    const google = await buildStudioVideoRequest({ ...refs, model: 'veo-3.1-lite', seconds: 8 })
-    expect(JSON.parse(String(google)).reference_images).toEqual(['data:image/png;base64,Zmlyc3Q=', 'data:image/webp;base64,bGFzdA=='])
-    const omni = await buildStudioVideoRequest({ ...refs, model: 'omni-1.2-flash', seconds: 8 })
+    const kling = await buildStudioVideoRequest({ ...refs, seconds: 30, audio: false }, upload)
+    expect(JSON.parse(kling)).toMatchObject({ reference_images: [firstUrl, lastUrl], seconds: '30', audio: true })
+    const google = await buildStudioVideoRequest({ ...refs, model: 'veo-3.1-lite', seconds: 8 }, upload)
+    expect(JSON.parse(String(google)).reference_images).toEqual([firstUrl, lastUrl])
+    const omni = await buildStudioVideoRequest({ ...refs, model: 'omni-1.2-flash', seconds: 8 }, upload)
     expect(JSON.parse(String(omni)).reference_images).toEqual(JSON.parse(String(google)).reference_images)
   })
 
   it('仅支持首帧的模型用统一入口的图片作为首帧', async () => {
     const refs = { ...input, first: undefined, last: undefined, prompt: '使用@图片1', references: { image: [first] } }
-    const kling = await buildStudioVideoRequest({ ...refs, model: 'kling-v2.1' })
+    const kling = await buildStudioVideoRequest({ ...refs, model: 'kling-v2.1' }, upload)
     expect(JSON.parse(String(kling))).toMatchObject({
       prompt: '使用first_frame（首帧参考图片）',
-      input_reference: 'data:image/png;base64,Zmlyc3Q=',
+      input_reference: firstUrl,
     })
-    const veo = await buildStudioVideoRequest({ ...refs, model: 'veo-3.1-quality', seconds: 8 })
-    expect(JSON.parse(String(veo)).reference_images).toEqual([{ url: 'data:image/png;base64,Zmlyc3Q=', role: 'first_frame' }])
+    const veo = await buildStudioVideoRequest({ ...refs, model: 'veo-3.1-quality', seconds: 8 }, upload)
+    expect(JSON.parse(String(veo)).reference_images).toEqual([{ url: firstUrl, role: 'first_frame' }])
     await expect(buildStudioVideoRequest({ ...refs, model: 'veo-3.1-quality', seconds: 8, references: { image: [first, last] } })).rejects.toThrow('最多支持 1 个')
   })
 
   it('Kling 动作控制提交角色图和动作视频，时长由视频决定', async () => {
     const motion = { ...input, model: 'kling-v2.6-motion-control', first: undefined, last: undefined, prompt: '让@图片1跟随@视频1', references: { image: [first], video: [video] } }
-    const body = await buildStudioVideoRequest(motion) as FormData
-    expect(Object.fromEntries(body.entries())).toEqual({
+    const body = await buildStudioVideoRequest(motion, upload)
+    expect(JSON.parse(body)).toEqual({
       model: motion.model, prompt: '让image_1（第1张参考图片）跟随video_1（第1段参考视频）',
-      input_reference: first, reference_video: video, orientation: 'FULL', keep_sound: 'true', resolution: '720p',
+      input_reference: firstUrl, reference_video: videoUrl, orientation: 'FULL', keep_sound: true, resolution: '720p',
     })
     await expect(buildStudioVideoRequest({ ...motion, prompt: '镜头推进', references: { image: [first] } })).rejects.toThrow('一段动作参考视频')
     const mov = new File(['video'], 'clip.mov', { type: 'video/quicktime' })
@@ -336,13 +360,13 @@ describe('Studio video', () => {
       .mockResolvedValueOnce(Response.json({ status: 'completed', progress: 100, url: '/v1/videos/video_abc/content' }))
       .mockResolvedValueOnce(new Response('video bytes', { headers: { 'Content-Type': 'video/mp4' } }))
     const key = 'test-key'
-    const id = await createStudioVideo(key, { ...input, model: 'sdtj-2.0-720p' }, signal)
+    const id = await createStudioVideo(key, { ...input, model: 'sdtj-2.0-720p', first: undefined, last: undefined }, signal)
     expect(id).toBe('video_abc')
     expect(await queryStudioVideo(key, id, signal)).toMatchObject({ status: 'completed', progress: 100, directUrl: undefined })
     expect((await loadStudioVideoContent(key, id, signal)).type).toBe('video/mp4')
     expect(fetchMock.mock.calls.map(([path, options]) => [path, new Headers(options?.headers).get('Authorization')])).toEqual([
       ['/v1/videos', 'Bearer test-key'], ['/v1/videos/video_abc', 'Bearer test-key'], ['/v1/videos/video_abc/content', 'Bearer test-key'],
     ])
-    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).has('Content-Type')).toBe(false)
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('Content-Type')).toBe('application/json')
   })
 })

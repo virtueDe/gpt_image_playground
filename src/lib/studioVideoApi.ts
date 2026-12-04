@@ -1,4 +1,3 @@
-import { blobToDataUrl } from './dataUrl'
 import { formatStudioVideoPrompt, getStudioVideoReferenceKind, getStudioVideoReferenceSourceError, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReferenceKind, type StudioVideoReferences, type StudioVideoReferenceSource } from './studioVideoReferences'
 
 const KLING_MODELS: Readonly<Record<string, { seconds: number[]; audio?: boolean; needsFirst?: boolean; last?: boolean; referenceSeconds?: number[] }>> = {
@@ -11,7 +10,6 @@ const KLING_MODELS: Readonly<Record<string, { seconds: number[]; audio?: boolean
 
 const KLING_SIZES: Record<string, string> = { '16:9': '1280x720', '9:16': '720x1280', '1:1': '720x720' }
 const SEEDANCE_PER_REQUEST_GROUP_ID = 63
-const SDJ_GROUP_ID = 64
 
 interface StudioVideoModel {
   family: 'kling' | 'veo' | 'omni' | 'seedance'
@@ -55,7 +53,12 @@ export function getStudioVideoModel(id: string, groupId?: number): StudioVideoMo
     referenceLimits: { image: 7 },
   }
   const seedanceTier = /^sdtj-2\.[05]-(480p|720p|1080p|4k)$/.exec(model)?.[1]
-  const seedancePerRequest = model === 'seedance2.5' && groupId === SEEDANCE_PER_REQUEST_GROUP_ID
+  if (model === 'seedance2.5' && groupId === SEEDANCE_PER_REQUEST_GROUP_ID) return {
+    family: 'seedance', seconds: Array.from({ length: 27 }, (_, i) => i + 4),
+    ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], resolutions: ['720p'],
+    first: false, last: false, needsFirst: false, audio: false,
+    referenceLimits: { image: 30, video: 10, audio: 10 }, seedancePerRequest: true,
+  }
   const seedance480p720p = /^sd-(?:2\.0-(?:fast|mini)|2\.5-flash)$/.test(model)
   if (seedanceTier || seedance480p720p || /^(?:seedance|sd-)2\.[05]$/.test(model)) return {
     family: 'seedance' as const, seconds: Array.from({ length: 12 }, (_, i) => i + 4),
@@ -64,9 +67,7 @@ export function getStudioVideoModel(id: string, groupId?: number): StudioVideoMo
       ? [seedanceTier === '4k' ? '4K' : seedanceTier]
       : ['480p', '720p', ...(seedance480p720p ? [] : ['1080p', '2160p'])],
     first: true, last: true, needsFirst: false,
-    audio: !seedancePerRequest,
-    referenceLimits: seedancePerRequest ? { image: 30, video: 10, audio: 10 } : { image: 9, video: 10, audio: Infinity },
-    seedancePerRequest,
+    audio: true, referenceLimits: { image: 9, video: 10, audio: Infinity },
   }
   return null
 }
@@ -88,7 +89,11 @@ export function getStudioVideoReferenceError(options: StudioVideoModel, kind: St
   if (!limit) return `当前模型不支持参考${label}`
   if (count > limit) return `当前模型最多支持 ${limit} 个参考${label}`
   const error = getStudioVideoReferenceSourceError(kind, source)
-  if (error || typeof source === 'string') return error
+  if (error) return error
+  if (typeof source === 'string') {
+    if (options.seedancePerRequest && !/^https:\/\//i.test(source.trim())) return '当前分组的素材链接必须使用 HTTPS'
+    return ''
+  }
   if (options.referenceMode === 'motion' && kind === 'video' && (source.type === 'video/quicktime' || /\.mov$/i.test(source.name))) {
     return '动作参考视频须使用 MP4 或 WebM 格式'
   }
@@ -106,10 +111,6 @@ export interface StudioVideoInput {
   first?: StudioVideoReferenceSource
   last?: StudioVideoReferenceSource
   references?: StudioVideoReferences
-}
-
-function studioVideoSourceUrl(source: StudioVideoReferenceSource) {
-  return typeof source === 'string' ? source.trim() : blobToDataUrl(source)
 }
 
 export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAsset?: (file: File) => Promise<string>) {
@@ -146,82 +147,62 @@ export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAss
   }
   if (options.family === 'omni' && input.seconds > 10 && input.ratio !== '9:16') throw new Error('超过 10 秒的 Omni 视频仅支持竖屏')
 
+  const toUrl = (source: StudioVideoReferenceSource) => {
+    if (typeof source === 'string') return source.trim()
+    if (!uploadAsset) throw new Error('请先上传本地视频素材')
+    return uploadAsset(source)
+  }
   const fields = { model: input.model, prompt }
   if (options.referenceMode === 'motion') {
     const image = references.image?.[0]
     const video = references.video?.[0]
     if (!image || !video) throw new Error('请添加一张角色图片和一段动作参考视频')
-    const params = { ...fields, resolution: input.resolution, orientation: 'FULL', keep_sound: true }
-    if (typeof image === 'string' || typeof video === 'string') {
-      const [imageUrl, videoUrl] = await Promise.all([studioVideoSourceUrl(image), studioVideoSourceUrl(video)])
-      return JSON.stringify({ ...params, input_reference: imageUrl, reference_video: videoUrl })
-    }
-    const body = new FormData()
-    for (const [name, value] of Object.entries(params)) body.set(name, String(value))
-    body.set('input_reference', image)
-    body.set('reference_video', video)
-    return body
+    return JSON.stringify({
+      ...fields, resolution: input.resolution, orientation: 'FULL', keep_sound: true,
+      input_reference: await toUrl(image), reference_video: await toUrl(video),
+    })
   }
+
+  const firstUrl = firstFrame && await toUrl(firstFrame)
+  const lastUrl = last && await toUrl(last)
+  const urls: Record<StudioVideoReferenceKind, string[]> = { image: [], video: [], audio: [] }
+  for (const kind of STUDIO_VIDEO_REFERENCE_KINDS) {
+    const sources = references[kind] ?? []
+    const start = kind === 'image' && options.referenceMode === 'first_frame' ? 1 : 0
+    for (const source of sources.slice(start)) {
+      urls[kind].push(await toUrl(source))
+    }
+  }
+
+  if (options.seedancePerRequest) {
+    const media = STUDIO_VIDEO_REFERENCE_KINDS.flatMap((kind) =>
+      urls[kind].map((url) => ({ role: `reference_${kind}`, url })),
+    )
+    return JSON.stringify({
+      ...fields, duration: input.seconds, aspect_ratio: input.ratio, resolution: input.resolution,
+      ...(media.length ? { media } : {}),
+    })
+  }
+
   if (options.family === 'seedance') {
-    const params = {
+    return JSON.stringify({
       ...fields, duration: input.seconds, ratio: input.ratio, resolution: input.resolution,
-      ...(options.audio ? { generate_audio: input.audio } : {}),
-    }
-    const fieldsByKind = options.seedancePerRequest
-      ? { image: 'images', video: 'videos', audio: 'audios' }
-      : { image: 'referenceImages', video: 'referenceVideos', audio: 'referenceAudios' }
-    if (input.groupId === SDJ_GROUP_ID) {
-      const toUrl = (source: StudioVideoReferenceSource) => {
-        if (typeof source === 'string') return source.trim()
-        if (!uploadAsset) throw new Error('请先上传 SDJ 视频素材')
-        return uploadAsset(source)
-      }
-      const media: Record<string, string | string[]> = {}
-      if (firstFrame) media.first_image = await toUrl(firstFrame)
-      if (last) media.last_image = await toUrl(last)
-      for (const kind of STUDIO_VIDEO_REFERENCE_KINDS) {
-        const urls: string[] = []
-        for (const source of references[kind] ?? []) urls.push(await toUrl(source))
-        if (urls.length) media[fieldsByKind[kind]] = urls
-      }
-      return JSON.stringify({ ...params, ...media })
-    }
-    const hasLinks = Object.values(references).some((sources) => sources?.some((source) => typeof source === 'string'))
-    if (hasReferences && (options.seedancePerRequest || hasLinks)) {
-      const media = await Promise.all(STUDIO_VIDEO_REFERENCE_KINDS.map(async (kind) => {
-        const urls = await Promise.all((references[kind] ?? []).map(studioVideoSourceUrl))
-        return [fieldsByKind[kind], urls] as const
-      }))
-      return JSON.stringify({ ...params, ...Object.fromEntries(media.filter(([, urls]) => urls.length)) })
-    }
-    if (!firstFrame && !hasReferences) return JSON.stringify(params)
-    if (firstFrame && (typeof firstFrame === 'string' || typeof last === 'string')) {
-      const [firstUrl, lastUrl] = await Promise.all([studioVideoSourceUrl(firstFrame), last && studioVideoSourceUrl(last)])
-      return JSON.stringify({ ...params, first_image: firstUrl, ...(lastUrl ? { last_image: lastUrl } : {}) })
-    }
-    const body = new FormData()
-    for (const [name, value] of Object.entries(params)) body.set(name, String(value))
-    if (firstFrame) body.set('first_image', firstFrame)
-    if (last) body.set('last_image', last)
-    for (const kind of STUDIO_VIDEO_REFERENCE_KINDS) {
-      for (const source of references[kind] ?? []) body.append(fieldsByKind[kind], source)
-    }
-    return body
+      generate_audio: input.audio,
+      ...(firstUrl ? { first_image: firstUrl } : {}),
+      ...(lastUrl ? { last_image: lastUrl } : {}),
+      ...(urls.image.length ? { referenceImages: urls.image } : {}),
+      ...(urls.video.length ? { referenceVideos: urls.video } : {}),
+      ...(urls.audio.length ? { referenceAudios: urls.audio } : {}),
+    })
   }
 
   if (options.family === 'kling' && hasReferences && options.referenceSeconds) {
-    const params = { ...fields, seconds: String(input.seconds), ratio: input.ratio, resolution: input.resolution, audio: true }
-    const images = references.image ?? []
-    if (images.some((source) => typeof source === 'string')) {
-      return JSON.stringify({ ...params, reference_images: await Promise.all(images.map(studioVideoSourceUrl)) })
-    }
-    const body = new FormData()
-    for (const [name, value] of Object.entries(params)) body.set(name, String(value))
-    for (const source of images) body.append('reference_images[]', source)
-    return body
+    return JSON.stringify({
+      ...fields, seconds: String(input.seconds), ratio: input.ratio, resolution: input.resolution,
+      audio: true, reference_images: urls.image,
+    })
   }
 
-  const [firstUrl, lastUrl] = await Promise.all([firstFrame && studioVideoSourceUrl(firstFrame), last && studioVideoSourceUrl(last)])
   if (options.family === 'kling') return JSON.stringify({
     ...fields, seconds: String(input.seconds), size: KLING_SIZES[input.ratio],
     ...(options.audio ? { audio: input.audio } : {}),
@@ -229,7 +210,7 @@ export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAss
     ...(lastUrl ? { last_frame_image: lastUrl } : {}),
   })
   const images = firstUrl ? [{ url: firstUrl, role: 'first_frame' }, ...(lastUrl ? [{ url: lastUrl, role: 'last_frame' }] : [])]
-    : await Promise.all((references.image ?? []).map(studioVideoSourceUrl))
+    : urls.image
   return JSON.stringify({
     ...fields, duration: input.seconds, aspect_ratio: input.ratio, resolution: input.resolution,
     ...(images.length ? { reference_images: images } : {}),
@@ -242,6 +223,7 @@ interface VideoResponse {
   status?: string
   progress?: number
   url?: string
+  video_url?: string
   result_url?: string
   output?: { url?: string }[]
   code?: string
@@ -275,14 +257,14 @@ export async function createStudioVideo(key: string, input: StudioVideoInput, si
     })
     const payload = await response.json().catch(() => null) as VideoResponse | null
     if (!response.ok) throw new Error(videoError(payload) || `素材上传失败（HTTP ${response.status}）`)
-    if (typeof payload?.url !== 'string' || getStudioVideoReferenceSourceError('image', payload.url)) {
+    if (typeof payload?.url !== 'string' || !/^https:\/\//i.test(payload.url.trim()) || getStudioVideoReferenceSourceError('image', payload.url)) {
       throw new Error('主站未返回有效的素材链接')
     }
     return payload.url.trim()
   })
   const response = await fetch('/v1/videos', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}) },
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body,
     signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
   })
@@ -302,7 +284,7 @@ export async function queryStudioVideo(key: string, id: string, signal: AbortSig
   const payload = await response.json().catch(() => null) as VideoResponse | null
   if (!response.ok) throw new StudioVideoHttpError(videoError(payload) || `查询视频任务失败（HTTP ${response.status}）`, response.status)
   if (typeof payload?.status !== 'string') throw new Error('主站返回了无效的视频任务状态')
-  const directUrl = [payload.url, payload.result_url, payload.output?.[0]?.url].find((url) => {
+  const directUrl = [payload.url, payload.video_url, payload.result_url, payload.output?.[0]?.url].find((url) => {
     if (typeof url !== 'string') return false
     try {
       const parsed = new URL(url)
