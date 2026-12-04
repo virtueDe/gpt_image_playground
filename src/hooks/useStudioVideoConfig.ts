@@ -13,7 +13,7 @@ export function useStudioVideoConfig(keys: EligibleSub2APIStudioKey[], enabled: 
     const controller = new AbortController()
     loadStudioModels(window.location.origin, key.key, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]))
       .then((models) => {
-        if (!controller.signal.aborted) setResult({ key, models: models.filter((id) => getStudioVideoModel(id)), error: '' })
+        if (!controller.signal.aborted) setResult({ key, models: models.filter((id) => getStudioVideoModel(id, key.groupId)), error: '' })
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) setResult({ key, models: [], error: error instanceof Error ? error.message : String(error) })

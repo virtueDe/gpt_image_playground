@@ -53,9 +53,9 @@ export function getStudioVideoModel(id: string, groupId?: number): StudioVideoMo
     referenceLimits: { image: 7 },
   }
   const seedanceTier = /^sdtj-2\.[05]-(480p|720p|1080p|4k)$/.exec(model)?.[1]
-  if (model === 'seedance2.5' && groupId === SEEDANCE_PER_REQUEST_GROUP_ID) return {
+  if ((model === 'seedance2.5' || model === 'magi-2') && groupId === SEEDANCE_PER_REQUEST_GROUP_ID) return {
     family: 'seedance', seconds: Array.from({ length: 27 }, (_, i) => i + 4),
-    ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], resolutions: ['720p'],
+    ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], resolutions: [model === 'magi-2' ? '1080p' : '720p'],
     first: false, last: false, needsFirst: false, audio: false,
     referenceLimits: { image: 30, video: 10, audio: 10 }, seedancePerRequest: true,
   }

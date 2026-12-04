@@ -287,7 +287,7 @@ export async function loadStudioModels(baseUrl: string, key: string, signal: Abo
 
 export async function loadStudioAgentModels(origin: string, key: string, signal: AbortSignal) {
   const models = await loadStudioModels(origin, key, signal)
-  return models.filter((id) => !getStudioVideoModel(id) && !/(?:^|[\/_-])(?:images?|embeddings?|moderation|rerank|audio|tts|whisper|realtime|video|sora|kling|veo|omni-1|sdtj|seedance|dall[._-]?e|transcribe|banana)(?:$|[\/_-])/i.test(id))
+  return models.filter((id) => id.toLowerCase() !== 'magi-2' && !getStudioVideoModel(id) && !/(?:^|[\/_-])(?:images?|embeddings?|moderation|rerank|audio|tts|whisper|realtime|video|sora|kling|veo|omni-1|sdtj|seedance|dall[._-]?e|transcribe|banana)(?:$|[\/_-])/i.test(id))
 }
 
 export async function loadStudioAgentSelection(keys: EligibleSub2APIStudioKey[], origin: string, imageKeys: EligibleSub2APIStudioKey[], signal: AbortSignal, preferredProfileId?: string | null) {

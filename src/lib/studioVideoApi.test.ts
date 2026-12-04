@@ -17,6 +17,15 @@ const signal = new AbortController().signal
 afterEach(() => vi.restoreAllMocks())
 
 describe('Studio video', () => {
+  it('仅第 63 组使用 magi-2 的 1080p 按次请求', async () => {
+    const request = { ...input, model: 'magi-2', groupId: 63, resolution: '1080p', first: undefined, last: undefined }
+    expect(getStudioVideoModel('magi-2', 64)).toBeNull()
+    expect(getStudioVideoModel('magi-2', 63)?.resolutions).toEqual(['1080p'])
+    expect(JSON.parse(await buildStudioVideoRequest(request))).toEqual({
+      model: 'magi-2', prompt: input.prompt, duration: 5, aspect_ratio: '16:9', resolution: '1080p',
+    })
+  })
+
   it('第 64 组先上传本地参考素材，再使用 JSON 提交视频', async () => {
     const remote = 'https://example.com/existing.png'
     const urls = ['https://storage.example/first.png', 'https://storage.example/clip.mp4', 'https://storage.example/beat.mp3']
