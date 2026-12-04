@@ -43,7 +43,7 @@ export function VideoPromptInput({ value, onChange, mentions, className }: {
   return (
     <div className="relative">
       <textarea ref={input} aria-label="视频提示词" placeholder={mentions.length ? '描述主体、动作和镜头，输入 @ 引用素材…' : '描述主体、动作和镜头…'}
-        rows={2} required value={value} className={className} aria-autocomplete="list"
+        rows={1} required value={value} className={className} aria-autocomplete="list"
         aria-controls={choices.length ? listId : undefined} aria-activedescendant={selected >= 0 ? `${listId}-${selected}` : undefined}
         onChange={(event) => {
           onChange(event.target.value)
@@ -91,8 +91,8 @@ export function VideoLinkInput({ label, onAdd }: { label: string; onAdd: (url: s
           onAdd(link.trim())
         }
       }}
-      className="w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-white/[0.14] dark:bg-gray-900" />
-    <button type="button" onClick={() => onAdd(link.trim())} className="shrink-0 rounded-lg px-1 py-1.5 text-blue-600 dark:text-blue-400">添加</button>
+      className="w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1 dark:border-white/[0.14] dark:bg-gray-900" />
+    <button type="button" onClick={() => onAdd(link.trim())} className="shrink-0 rounded-lg px-1 py-1 text-blue-600 dark:text-blue-400">添加</button>
   </div>
 }
 
@@ -110,10 +110,10 @@ export function VideoReferenceUpload({ items, hint, kinds, onAdd, onAddLink, onR
   const [kindChoice, setLinkKind] = useState<StudioVideoReferenceKind>('image')
   const linkKind = kinds.includes(kindChoice) ? kindChoice : kinds[0]
   return (
-    <div className="min-w-0 rounded-xl border border-dashed border-gray-300 px-3 py-2 dark:border-white/[0.14]">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm font-medium">参考素材{items.length > 0 && <span className="ml-2 text-xs font-normal text-gray-500">{items.length} 个</span>}</span>
-        <div className="flex items-center gap-3 text-xs font-medium text-blue-600 dark:text-blue-400">
+    <div className="min-w-0 rounded-lg border border-dashed border-gray-300 px-2 py-1 dark:border-white/[0.14]">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+        <span className="font-medium">参考素材{items.length > 0 && <span className="ml-1.5 font-normal text-gray-500">{items.length} 个</span>}</span>
+        <div className="flex items-center gap-2 font-medium text-blue-600 dark:text-blue-400">
           <label className="cursor-pointer rounded focus-within:outline focus-within:outline-2 focus-within:outline-blue-500">
             上传文件
             <input type="file" aria-label="上传参考素材" aria-describedby={hintId} className="sr-only" accept={kinds.map((kind) => STUDIO_VIDEO_REFERENCE_TYPES[kind].accept).join(',')} multiple
@@ -126,15 +126,15 @@ export function VideoReferenceUpload({ items, hint, kinds, onAdd, onAddLink, onR
         </div>
       </div>
       <p id={hintId} className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{hint}</p>
-      {linkOpen && <div id={linkId} className="mt-2 flex items-center gap-2 text-sm">
+      {linkOpen && <div id={linkId} className="mt-1 flex items-center gap-2 text-sm">
         {kinds.length > 1 && <select aria-label="链接素材类型" value={linkKind}
           onChange={(event) => setLinkKind(event.currentTarget.value as StudioVideoReferenceKind)}
-          className="rounded-lg border border-gray-200 bg-white px-2 py-1.5 dark:border-white/[0.14] dark:bg-gray-900">
+          className="rounded-lg border border-gray-200 bg-white px-2 py-1 dark:border-white/[0.14] dark:bg-gray-900">
           {kinds.map((kind) => <option key={kind} value={kind}>{STUDIO_VIDEO_REFERENCE_TYPES[kind].label}</option>)}
         </select>}
         <VideoLinkInput label="参考素材链接" onAdd={(link) => { if (onAddLink(linkKind, link)) setLinkOpen(false) }} />
       </div>}
-      {items.length > 0 && <ul className="mt-2 max-h-32 space-y-1 overflow-y-auto">
+      {items.length > 0 && <ul className="mt-1 max-h-24 space-y-0.5 overflow-y-auto">
         {items.map(({ name, label }, index) => (
           <li key={`${index}:${name}`} className="flex items-center gap-2 text-xs">
             <span className="shrink-0 font-medium">{label.slice(1)}</span>

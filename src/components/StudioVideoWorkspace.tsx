@@ -1,9 +1,9 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { useStudioVideoConfig } from '../hooks/useStudioVideoConfig'
 import { useStudioVideoTasks } from '../hooks/useStudioVideoTasks'
 import { useTooltip } from '../hooks/useTooltip'
 import { saveFile } from '../lib/saveFile'
-import { getStudioVideoModel, getStudioVideoReferenceError, getStudioVideoSeconds, isStudioVideoTaskId } from '../lib/studioVideoApi'
+import { getStudioVideoModel, getStudioVideoReferenceError, getStudioVideoSeconds } from '../lib/studioVideoApi'
 import { formatStudioVideoPrompt, getStudioVideoReferenceKind, getStudioVideoReferenceSourceError, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReference, type StudioVideoReferences, type StudioVideoReferenceSource } from '../lib/studioVideoReferences'
 import { useStore } from '../store'
 import { TrashIcon } from './icons'
@@ -12,9 +12,9 @@ import StudioGroupModelPicker from './StudioGroupModelPicker'
 import { VideoLinkInput, VideoPromptInput, VideoReferenceUpload } from './StudioVideoReferenceInput'
 import ViewportTooltip from './ViewportTooltip'
 
-const FIELD = 'w-full rounded-xl border border-gray-200 bg-white px-3 text-sm text-gray-700 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-gray-200'
+const FIELD = 'w-full rounded-lg border border-gray-200 bg-white px-2 text-sm text-gray-700 dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-gray-200'
 const SECONDARY = 'text-sm font-medium text-blue-600 hover:underline dark:text-blue-400'
-const SETTINGS_SCROLL = 'custom-scrollbar min-h-0 space-y-3 overflow-y-auto overscroll-contain p-3 sm:p-4'
+const SETTINGS_SCROLL = 'custom-scrollbar min-h-0 space-y-2 overflow-y-auto overscroll-contain p-2 sm:px-3'
 const STATUS_LABELS = { submitting: '正在提交', queued: '等待生成', running: '生成中', unknown: '正在确认任务状态', loading: '正在读取成片', completed: '已完成', failed: '生成失败', paused: '查询暂停' }
 
 function FrameUpload({ label, source, onChange }: { label: string; source?: StudioVideoReferenceSource; onChange: (source?: StudioVideoReferenceSource) => boolean }) {
@@ -33,10 +33,10 @@ function FrameUpload({ label, source, onChange }: { label: string; source?: Stud
   }, [file])
 
   return (
-    <div className="min-w-0 rounded-xl border border-dashed border-gray-300 px-3 py-2 dark:border-white/[0.14]">
+    <div className="min-w-0 rounded-lg border border-dashed border-gray-300 px-2 py-1 dark:border-white/[0.14]">
       <div className="flex min-w-0 items-center justify-between gap-2">
         <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded focus-within:outline focus-within:outline-2 focus-within:outline-blue-500">
-          {file && preview && <img src={preview} alt="" className="h-9 w-12 shrink-0 rounded object-cover" />}
+          {file && preview && <img src={preview} alt="" className="h-7 w-10 shrink-0 rounded object-cover" />}
           <span className="min-w-0">
             <span className="block text-sm font-medium">{label}</span>
             <span className="block truncate text-xs text-gray-500">{typeof source === 'string' ? source : source?.name ?? '上传图片'}</span>
@@ -51,18 +51,18 @@ function FrameUpload({ label, source, onChange }: { label: string; source?: Stud
           onClick={() => setLinkOpen(!linkOpen)} className="shrink-0 text-xs font-medium text-blue-600 dark:text-blue-400">添加链接</button>
         {source && <button type="button" aria-label={`移除${label}`} onClick={() => onChange()} className={`shrink-0 ${SECONDARY}`}>移除</button>}
       </div>
-      {linkOpen && <div id={linkId} className="mt-2 text-sm">
+      {linkOpen && <div id={linkId} className="mt-1 text-sm">
         <VideoLinkInput label={`${label}链接`} onAdd={(link) => { if (onChange(link)) setLinkOpen(false) }} />
       </div>}
     </div>
   )
 }
 
-function VideoComposer({ config, submit, submitting, children }: {
+function VideoComposer({ config, submit, submitting, onSync }: {
   config: ReturnType<typeof useStudioVideoConfig>
   submit: ReturnType<typeof useStudioVideoTasks>['submit']
   submitting: boolean
-  children: ReactNode
+  onSync: () => void
 }) {
   const key = config.selectedKey
   const options = getStudioVideoModel(config.model, key?.groupId)
@@ -76,8 +76,9 @@ function VideoComposer({ config, submit, submitting, children }: {
   const [frameMode, setFrameMode] = useState(false)
   const [references, setReferences] = useState<StudioVideoReference[]>([])
   const [mediaError, setMediaError] = useState('')
-  const modelPicker = <StudioGroupModelPicker label="视频" {...config} />
-  if (!options || !key) return <div className={SETTINGS_SCROLL}>{modelPicker}{children}</div>
+  const modelPicker = <StudioGroupModelPicker label="视频" {...config} compact />
+  const syncButton = config.error && <button type="button" onClick={onSync} className={SECONDARY}>重新同步</button>
+  if (!options || !key) return <div className={SETTINGS_SCROLL}>{modelPicker}{syncButton}</div>
 
   const usingReferences = !options.last || !frameMode
   const currentReferences: StudioVideoReferences = {}
@@ -151,11 +152,29 @@ function VideoComposer({ config, submit, submitting, children }: {
   return (
     <>
       <div className={SETTINGS_SCROLL}>
-        {modelPicker}
+        <div className="grid items-start gap-2 lg:grid-cols-[minmax(0,1fr)_auto]">
+          {modelPicker}
+          <div className="flex flex-wrap items-end gap-2">
+            {[
+              ...(motion ? [] : [
+                { label: '时长', value: seconds, options: secondsOptions.map((value) => ({ value, label: `${value} 秒` })), change: (value: string | number) => setSeconds(Number(value)) },
+                { label: '画幅', value: ratio, options: ratios.map((value) => ({ value, label: value === 'adaptive' ? '自适应' : value })), change: (value: string | number) => setRatio(String(value)) },
+              ]),
+              { label: '分辨率', value: resolution, options: options.resolutions.map((value) => ({ value, label: value })), change: (value: string | number) => setResolution(String(value)) },
+            ].map((field) => (
+              <div key={field.label} role="group" aria-label={field.label} className="w-[4.75rem]">
+                <span className="mb-0.5 block text-xs text-gray-500 dark:text-gray-400">{field.label}</span>
+                <Select value={field.value} options={field.options} onChange={field.change} disabled={field.options.length === 1} className={`${FIELD} h-8`} />
+              </div>
+            ))}
+            {options.audio && <label className="flex h-8 items-center gap-1.5 text-xs"><input type="checkbox" checked={audio || klingReferences} disabled={klingReferences} onChange={(event) => setAudio(event.target.checked)} />生成声音</label>}
+          </div>
+        </div>
+        {syncButton}
         {options.last && <div role="group" aria-label="视频素材模式" className="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs font-medium dark:bg-white/[0.06]">
           {['参考素材', '首尾帧'].map((label, index) => (
             <button key={label} type="button" aria-pressed={frameMode === Boolean(index)} onClick={() => { setFrameMode(Boolean(index)); setMediaError('') }}
-              className={`rounded-md px-3 py-1.5 ${frameMode === Boolean(index) ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-800 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400'}`}>{label}</button>
+              className={`rounded-md px-2 py-1 ${frameMode === Boolean(index) ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-800 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400'}`}>{label}</button>
           ))}
         </div>}
         {usingReferences ? (
@@ -174,7 +193,7 @@ function VideoComposer({ config, submit, submitting, children }: {
               setMediaError('')
             }} />
         ) : options.first && (
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-2 sm:grid-cols-2">
             <FrameUpload label={options.needsFirst ? '首帧（必填）' : '首帧'} source={firstFrame}
               onChange={(source) => updateFrame(source, (next) => {
                 setFirst(next)
@@ -187,27 +206,11 @@ function VideoComposer({ config, submit, submitting, children }: {
               setLast(next)
               if (!next) setPrompt((value) => value.replace(/[@＠]尾帧/g, ''))
             })} />}
-            {options.last && !firstFrame && <div className="flex items-center rounded-xl border border-dashed border-gray-200 px-3 py-2 text-xs text-gray-500 dark:border-white/[0.10]">添加首帧后可添加尾帧</div>}
+            {options.last && !firstFrame && <div className="flex items-center rounded-lg border border-dashed border-gray-200 px-2 py-1 text-xs text-gray-500 dark:border-white/[0.10]">添加首帧后可添加尾帧</div>}
           </div>
         )}
-        <div className="flex flex-wrap items-end gap-2 sm:gap-3">
-          {[
-            ...(motion ? [] : [
-              { label: '时长', value: seconds, options: secondsOptions.map((value) => ({ value, label: `${value} 秒` })), change: (value: string | number) => setSeconds(Number(value)) },
-              { label: '画幅', value: ratio, options: ratios.map((value) => ({ value, label: value === 'adaptive' ? '自适应' : value })), change: (value: string | number) => setRatio(String(value)) },
-            ]),
-            { label: '分辨率', value: resolution, options: options.resolutions.map((value) => ({ value, label: value })), change: (value: string | number) => setResolution(String(value)) },
-          ].map((field) => (
-            <div key={field.label} role="group" aria-label={field.label} className="min-w-[5.25rem] flex-1 sm:max-w-32">
-              <span className="mb-1 block text-xs text-gray-500">{field.label}</span>
-              <Select value={field.value} options={field.options} onChange={field.change} disabled={field.options.length === 1} className={`${FIELD} h-9`} />
-            </div>
-          ))}
-          {options.audio && <label className="flex h-9 items-center gap-2 px-1 text-sm"><input type="checkbox" checked={audio || klingReferences} disabled={klingReferences} onChange={(event) => setAudio(event.target.checked)} />生成声音</label>}
-        </div>
-        {children}
       </div>
-      <form className="shrink-0 space-y-2 border-t border-gray-100 p-3 dark:border-white/[0.08] sm:p-4" onSubmit={(event) => {
+      <form className="shrink-0 space-y-1 border-t border-gray-100 p-2 dark:border-white/[0.08] sm:px-3" onSubmit={(event) => {
         event.preventDefault()
         if (cannotSubmit) return
         try {
@@ -220,12 +223,12 @@ function VideoComposer({ config, submit, submitting, children }: {
         submit(key, { model: config.model, groupId: key.groupId, prompt, seconds, ratio, resolution, audio: options.audio && (audio || klingReferences), first: firstFrame, last: lastFrame, references: currentReferences })
       }}>
         {(mediaError || referenceError) && <p role="alert" className="break-words text-sm text-red-500">{mediaError || referenceError}</p>}
-        <div className="flex items-end gap-2 sm:gap-3">
+        <div className="flex items-end gap-2">
           <div className="min-w-0 flex-1">
-            <VideoPromptInput value={prompt} onChange={(value) => { setPrompt(value); setMediaError('') }} mentions={mentions} className={`${FIELD} block max-h-[20dvh] resize-y py-2.5`} />
+            <VideoPromptInput value={prompt} onChange={(value) => { setPrompt(value); setMediaError('') }} mentions={mentions} className={`${FIELD} block min-h-9 max-h-[20dvh] resize-y py-1.5 supports-[field-sizing:content]:resize-none [field-sizing:content]`} />
           </div>
           <button type="submit" disabled={cannotSubmit}
-            className="h-9 shrink-0 rounded-xl bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45 sm:px-4">{submitting ? '正在提交…' : '生成视频'}</button>
+            className="h-9 shrink-0 rounded-lg bg-blue-600 px-3 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-45">{submitting ? '正在提交…' : '生成视频'}</button>
         </div>
       </form>
     </>
@@ -297,15 +300,12 @@ export default function StudioVideoWorkspace({ active, ready, privacyStartedAt, 
   config: ReturnType<typeof useStudioVideoConfig>
   onSync: () => void
 }) {
-  const { tasks, submit, resume, retry, remove, storageError } = useStudioVideoTasks(config.keys, ready)
+  const { tasks, submit, retry, remove, storageError } = useStudioVideoTasks(config.keys, ready)
   const visibleTasks = tasks.filter((task) => privacyStartedAt == null || task.createdAt >= privacyStartedAt)
   const setConfirmDialog = useStore((state) => state.setConfirmDialog)
   const showToast = useStore((state) => state.showToast)
   const composerRef = useRef<HTMLElement>(null)
   const [composerHeight, setComposerHeight] = useState(0)
-  const [resumeId, setResumeId] = useState('')
-  const taskId = resumeId.trim()
-  const canResume = Boolean(config.selectedKey && isStudioVideoTaskId(taskId))
 
   useEffect(() => {
     const composer = composerRef.current
@@ -340,27 +340,9 @@ export default function StudioVideoWorkspace({ active, ready, privacyStartedAt, 
         ) : config.model && <p className="py-12 text-center text-sm text-gray-400">生成的视频会显示在这里</p>)}
       </main>
       <div hidden={!active} className="safe-area-x fixed bottom-[max(1rem,var(--safe-area-bottom))] left-[calc((100%-var(--page-scrollbar-width))/2)] z-30 w-[calc(100%-var(--page-scrollbar-width))] max-w-4xl -translate-x-1/2 sm:bottom-[max(1.5rem,var(--safe-area-bottom))]">
-        <section ref={composerRef} aria-label="视频输入" className="flex max-h-[52dvh] flex-col rounded-2xl border border-white/50 bg-white/75 text-gray-700 shadow-[0_8px_30px_rgb(0,0,0,0.08)] ring-1 ring-black/5 backdrop-blur-2xl dark:border-white/[0.08] dark:bg-gray-900/75 dark:text-gray-200 dark:shadow-[0_8px_30px_rgb(0,0,0,0.3)] dark:ring-white/10 sm:max-h-[min(65dvh,calc(100dvh-var(--header-height)-3rem))] sm:rounded-3xl">
+        <section ref={composerRef} aria-label="视频输入" className="flex max-h-[52dvh] flex-col rounded-2xl border border-white/50 bg-white/75 text-gray-700 shadow-[0_8px_30px_rgb(0,0,0,0.08)] ring-1 ring-black/5 backdrop-blur-2xl dark:border-white/[0.08] dark:bg-gray-900/75 dark:text-gray-200 dark:shadow-[0_8px_30px_rgb(0,0,0,0.3)] dark:ring-white/10 sm:max-h-[min(65dvh,calc(100dvh-var(--header-height)-3rem))]">
           {config.keys.length ? (
-            <VideoComposer key={composerEpoch} config={config} submit={submit} submitting={tasks.some((task) => task.status === 'submitting')}>
-              <div className="flex flex-wrap items-start justify-between gap-3 border-t border-gray-100 pt-3 dark:border-white/[0.08]">
-                <details className="text-xs text-gray-500 dark:text-gray-400">
-                  <summary className="cursor-pointer">查询已有任务</summary>
-                  <form className="mt-2 flex flex-wrap gap-2" onSubmit={(event) => {
-                    event.preventDefault()
-                    if (config.selectedKey && canResume) {
-                      resume(config.selectedKey, taskId)
-                      setResumeId('')
-                    }
-                  }}>
-                    <input aria-label="视频任务 ID" placeholder="video_…" value={resumeId} onChange={(event) => setResumeId(event.target.value)} className={`${FIELD} h-9 max-w-64`} />
-                    <button type="submit" className={`${SECONDARY} disabled:opacity-50`} disabled={!canResume}>查询</button>
-                    <p className="w-full">请选择提交任务时使用的分组和 Key。</p>
-                  </form>
-                </details>
-                {config.error && <button type="button" onClick={onSync} className={SECONDARY}>重新同步</button>}
-              </div>
-            </VideoComposer>
+            <VideoComposer key={composerEpoch} config={config} submit={submit} onSync={onSync} submitting={tasks.some((task) => task.status === 'submitting')} />
           ) : (
             <div className={`${SETTINGS_SCROLL} text-center`}>
               <h2 className="text-sm font-medium">暂无可用视频分组</h2>

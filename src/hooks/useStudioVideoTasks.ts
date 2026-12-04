@@ -25,7 +25,7 @@ function persistRecovery(record: StudioVideoRecovery, reportError: (message: str
     saveStudioVideoRecovery(record)
   } catch (error) {
     console.warn('保存视频任务恢复信息失败', error)
-    reportError('无法保存视频任务。请复制任务 ID，以便重新打开后查询。')
+    reportError('无法保存视频任务。请复制任务 ID，以便在主站查询。')
   }
 }
 
@@ -156,7 +156,7 @@ export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boo
       records = loadStudioVideoRecoveries(new Set(byId.keys()))
     } catch (error) {
       console.warn('读取视频任务恢复信息失败', error)
-      setStorageError('无法读取已保存的视频任务，可使用任务 ID 查询。')
+      setStorageError('无法读取已保存的视频任务。可在主站核对任务。')
       return
     }
     const knownIds = new Set(Array.from(recoveryIds.current.values(), (record) => `${record.keyId}:${record.remoteId}`))
@@ -180,14 +180,6 @@ export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boo
       submitting.current = task.localId
       setTasks((previous) => [task, ...previous])
       void run(task, key.key, input)
-    },
-    resume: (key: EligibleSub2APIStudioKey, remoteId: string) => {
-      if (Array.from(recoveryIds.current.values()).some((record) => record.keyId === key.id && record.remoteId === remoteId)) return
-      const task: VideoTask = { localId: ++nextId.current, createdAt: Date.now(), keyId: key.id, remoteId, model: '', prompt: '', status: 'queued' }
-      recoveryIds.current.set(task.localId, { keyId: key.id, remoteId })
-      setTasks((previous) => [task, ...previous])
-      persistRecovery({ ...task, remoteId }, setStorageError)
-      void run(task, key.key)
     },
     retry: (task: VideoTask) => {
       const key = keys.find((item) => item.id === task.keyId)?.key
