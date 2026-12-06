@@ -277,6 +277,7 @@ export async function loadStudioModels(baseUrl: string, key: string, signal: Abo
   const modelsUrl = `${baseUrl.replace(/\/+$/, '').replace(/\/v1(?:beta)?$/, '')}/v1/models`
   const response = await fetch(modelsUrl, {
     headers: { Accept: 'application/json', Authorization: `Bearer ${key}` },
+    cache: 'no-store',
     signal,
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)

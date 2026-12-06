@@ -12,7 +12,7 @@ const KLING_SIZES: Record<string, string> = { '16:9': '1280x720', '9:16': '720x1
 const SEEDANCE_PER_REQUEST_GROUP_ID = 63
 
 interface StudioVideoModel {
-  family: 'kling' | 'veo' | 'omni' | 'seedance'
+  family: 'kling' | 'veo' | 'omni' | 'seedance' | 'generic'
   seconds: number[]
   ratios: string[]
   resolutions: string[]
@@ -53,11 +53,8 @@ export function getStudioVideoModel(id: string, groupId?: number): StudioVideoMo
     referenceLimits: { image: 7 },
   }
   const seedanceTier = /^sdtj-2\.[05]-(480p|720p|1080p|4k)$/.exec(model)?.[1]
-  if ((model === 'seedance2.5' || model === 'magi-2') && groupId === SEEDANCE_PER_REQUEST_GROUP_ID) return {
-    family: 'seedance', seconds: Array.from({ length: 27 }, (_, i) => i + 4),
-    ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], resolutions: [model === 'magi-2' ? '1080p' : '720p'],
-    first: false, last: false, needsFirst: false, audio: false,
-    referenceLimits: { image: 30, video: 10, audio: 10 }, seedancePerRequest: true,
+  if ((model === 'seedance2.5' || model === 'magi-2') && groupId === SEEDANCE_PER_REQUEST_GROUP_ID) {
+    return seedancePerRequestModel([model === 'magi-2' ? '1080p' : '720p'])
   }
   const seedance480p720p = /^sd-(?:2\.0-(?:fast|mini)|2\.5-flash)$/.test(model)
   if (seedanceTier || seedance480p720p || /^(?:seedance|sd-)2\.[05]$/.test(model)) return {
@@ -70,6 +67,26 @@ export function getStudioVideoModel(id: string, groupId?: number): StudioVideoMo
     audio: true, referenceLimits: { image: 9, video: 10, audio: Infinity },
   }
   return null
+}
+
+function seedancePerRequestModel(resolutions: string[]): StudioVideoModel {
+  return {
+    family: 'seedance', seconds: Array.from({ length: 27 }, (_, i) => i + 4),
+    ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], resolutions,
+    first: false, last: false, needsFirst: false, audio: false,
+    referenceLimits: { image: 30, video: 10, audio: 10 }, seedancePerRequest: true,
+  }
+}
+
+export function resolveStudioVideoModel(id: string, groupId?: number): StudioVideoModel | null {
+  if (!id.trim()) return null
+  const known = getStudioVideoModel(id, groupId)
+  if (groupId === SEEDANCE_PER_REQUEST_GROUP_ID && !known?.seedancePerRequest) return seedancePerRequestModel(['', '720p', '1080p'])
+  if (known || groupId == null) return known
+  return {
+    family: 'generic', seconds: [5], ratios: ['16:9', '9:16', '1:1'], resolutions: ['720p', '480p', '1080p', '2160p'],
+    first: false, last: false, needsFirst: false, audio: false, referenceLimits: {},
+  }
 }
 
 export function getStudioVideoSeconds(options: StudioVideoModel, hasReferences: boolean) {
@@ -114,7 +131,7 @@ export interface StudioVideoInput {
 }
 
 export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAsset?: (file: File) => Promise<string>) {
-  const options = getStudioVideoModel(input.model, input.groupId)
+  const options = resolveStudioVideoModel(input.model, input.groupId)
   if (!options) throw new Error('请选择支持的视频模型')
   const { first, last } = input
   // Omni 的单张普通参考图也接受既有的 first 参数。
@@ -179,7 +196,8 @@ export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAss
       urls[kind].map((url) => ({ role: `reference_${kind}`, url })),
     )
     return JSON.stringify({
-      ...fields, duration: input.seconds, aspect_ratio: input.ratio, resolution: input.resolution,
+      ...fields, duration: input.seconds, aspect_ratio: input.ratio,
+      ...(input.resolution ? { resolution: input.resolution } : {}),
       ...(media.length ? { media } : {}),
     })
   }

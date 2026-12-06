@@ -26,6 +26,22 @@ describe('Studio video', () => {
     })
   })
 
+  it.each(['Magi-New', 'seedance2.0'])('按次分组使用服务端返回的模型名 %s 和默认分辨率', async (model) => {
+    const request = { ...input, model, groupId: 63, resolution: '', first: undefined, last: undefined, references: { video: [videoUrl] } }
+    expect(JSON.parse(await buildStudioVideoRequest(request))).toEqual({
+      model, prompt: input.prompt, duration: 5, aspect_ratio: '16:9',
+      media: [{ role: 'reference_video', url: videoUrl }],
+    })
+    expect(JSON.parse(await buildStudioVideoRequest({ ...request, resolution: '1080p' }))).toMatchObject({ resolution: '1080p' })
+  })
+
+  it('其他视频分组的新模型可提交基本文生视频请求', async () => {
+    const request = { ...input, model: 'Video-New', groupId: 64, first: undefined, last: undefined }
+    expect(JSON.parse(await buildStudioVideoRequest(request))).toEqual({
+      model: 'Video-New', prompt: input.prompt, duration: 5, aspect_ratio: '16:9', resolution: '720p',
+    })
+  })
+
   it('第 64 组先上传本地参考素材，再使用 JSON 提交视频', async () => {
     const remote = 'https://example.com/existing.png'
     const urls = ['https://storage.example/first.png', 'https://storage.example/clip.mp4', 'https://storage.example/beat.mp3']

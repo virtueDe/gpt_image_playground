@@ -3,7 +3,7 @@ import type { useStudioVideoConfig } from '../hooks/useStudioVideoConfig'
 import { useStudioVideoTasks } from '../hooks/useStudioVideoTasks'
 import { useTooltip } from '../hooks/useTooltip'
 import { saveFile } from '../lib/saveFile'
-import { getStudioVideoModel, getStudioVideoReferenceError, getStudioVideoSeconds } from '../lib/studioVideoApi'
+import { getStudioVideoReferenceError, getStudioVideoSeconds, resolveStudioVideoModel } from '../lib/studioVideoApi'
 import { formatStudioVideoPrompt, getStudioVideoReferenceKind, getStudioVideoReferenceSourceError, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReference, type StudioVideoReferences, type StudioVideoReferenceSource } from '../lib/studioVideoReferences'
 import { useStore } from '../store'
 import { TrashIcon } from './icons'
@@ -65,11 +65,11 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   onSync: () => void
 }) {
   const key = config.selectedKey
-  const options = getStudioVideoModel(config.model, key?.groupId)
+  const options = resolveStudioVideoModel(config.model, key?.groupId)
   const [prompt, setPrompt] = useState('')
   const [secondsChoice, setSeconds] = useState(5)
   const [ratioChoice, setRatio] = useState('16:9')
-  const [resolutionChoice, setResolution] = useState('720p')
+  const [resolutionChoice, setResolution] = useState<{ keyId: number; model: string; value: string }>()
   const [audio, setAudio] = useState(false)
   const [first, setFirst] = useState<StudioVideoReferenceSource>()
   const [last, setLast] = useState<StudioVideoReferenceSource>()
@@ -80,7 +80,8 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   const syncButton = config.error && <button type="button" onClick={onSync} className={SECONDARY}>重新同步</button>
   if (!options || !key) return <div className={SETTINGS_SCROLL}>{modelPicker}{syncButton}</div>
 
-  const usingReferences = !options.last || !frameMode
+  const referenceKinds = STUDIO_VIDEO_REFERENCE_KINDS.filter((kind) => options.referenceLimits[kind])
+  const usingReferences = referenceKinds.length > 0 && (!options.last || !frameMode)
   const currentReferences: StudioVideoReferences = {}
   const items = usingReferences ? references.map(({ kind, source }) => {
     const sources = currentReferences[kind] ??= []
@@ -107,7 +108,9 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   const seconds = secondsOptions.includes(secondsChoice) ? secondsChoice : (secondsOptions[0] ?? secondsChoice)
   const ratios = options.family === 'omni' && seconds > 10 ? ['9:16'] : options.ratios
   const ratio = ratios.includes(ratioChoice) ? ratioChoice : (ratios[0] ?? ratioChoice)
-  const resolution = options.resolutions.includes(resolutionChoice) ? resolutionChoice : options.resolutions[0]
+  const preferredResolution = resolutionChoice?.keyId === key.id && resolutionChoice.model === config.model
+    ? resolutionChoice.value : options.resolutions[0] === '' ? '' : '720p'
+  const resolution = options.resolutions.includes(preferredResolution) ? preferredResolution : options.resolutions[0]
   const updateFrame = (source: StudioVideoReferenceSource | undefined, setFrame: (source?: StudioVideoReferenceSource) => void) => {
     const error = source === undefined ? '' : getStudioVideoReferenceSourceError('image', source)
     setMediaError(error)
@@ -140,7 +143,6 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   const cannotSubmit = !prompt.trim() || submitting || Boolean(referenceError)
     || (options.needsFirst && !firstFrame && !currentReferences.image?.length)
     || (motion && (!currentReferences.image?.length || !currentReferences.video?.length))
-  const referenceKinds = STUDIO_VIDEO_REFERENCE_KINDS.filter((kind) => options.referenceLimits[kind])
   const supportedReferences = referenceKinds.map((kind) => {
     const limit = options.referenceLimits[kind]
     return `${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${Number.isFinite(limit) ? `（最多 ${limit} 个）` : ''}`
@@ -160,7 +162,7 @@ function VideoComposer({ config, submit, submitting, onSync }: {
                 { label: '时长', value: seconds, options: secondsOptions.map((value) => ({ value, label: `${value} 秒` })), change: (value: string | number) => setSeconds(Number(value)) },
                 { label: '画幅', value: ratio, options: ratios.map((value) => ({ value, label: value === 'adaptive' ? '自适应' : value })), change: (value: string | number) => setRatio(String(value)) },
               ]),
-              { label: '分辨率', value: resolution, options: options.resolutions.map((value) => ({ value, label: value })), change: (value: string | number) => setResolution(String(value)) },
+              { label: '分辨率', value: resolution, options: options.resolutions.map((value) => ({ value, label: value || '自动' })), change: (value: string | number) => setResolution({ keyId: key.id, model: config.model, value: String(value) }) },
             ].map((field) => (
               <div key={field.label} role="group" aria-label={field.label} className="w-[4.75rem]">
                 <span className="mb-0.5 block text-xs text-gray-500 dark:text-gray-400">{field.label}</span>
