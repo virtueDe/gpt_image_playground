@@ -10,9 +10,11 @@ const KLING_MODELS: Readonly<Record<string, { seconds: number[]; audio?: boolean
 
 const KLING_SIZES: Record<string, string> = { '16:9': '1280x720', '9:16': '720x1280', '1:1': '720x720' }
 const SEEDANCE_PER_REQUEST_GROUP_ID = 63
+export const HAPPYWAN_TASK_TYPES = ['auto', 'reference', 'edit', 'extend'] as const
+type HappyWanTaskType = typeof HAPPYWAN_TASK_TYPES[number]
 
 interface StudioVideoModel {
-  family: 'kling' | 'veo' | 'omni' | 'seedance' | 'generic'
+  family: 'kling' | 'veo' | 'omni' | 'seedance' | 'happywan' | 'generic'
   seconds: number[]
   ratios: string[]
   resolutions: string[]
@@ -28,6 +30,12 @@ interface StudioVideoModel {
 
 export function getStudioVideoModel(id: string, groupId?: number): StudioVideoModel | null {
   const model = id.toLowerCase()
+  if (model === 'happywan') return {
+    family: 'happywan', seconds: Array.from({ length: 42 }, (_, i) => i + 4),
+    ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'],
+    resolutions: ['480p', '720p', '1080p'], first: true, last: true, needsFirst: false, audio: true,
+    referenceLimits: { image: 50, video: 10, audio: 10 },
+  }
   if (model === 'kling-v2.6-motion-control') return {
     family: 'kling', seconds: [], ratios: [], resolutions: ['720p'],
     first: false, last: false, needsFirst: false, audio: false,
@@ -91,7 +99,7 @@ export function resolveStudioVideoModel(id: string, groupId?: number): StudioVid
 
 export function getStudioVideoSeconds(options: StudioVideoModel, hasReferences: boolean) {
   const seconds = (hasReferences && options.referenceSeconds) || options.seconds
-  if (!seconds.length) return seconds
+  if (!seconds.length || options.family === 'happywan') return seconds
   const max = seconds[seconds.length - 1]
   return [...seconds, ...Array.from({ length: 30 - max }, (_, i) => max + i + 1)]
 }
@@ -100,12 +108,25 @@ export function isStudioVideoTaskId(id: string) {
   return /^[\w-]+$/.test(id)
 }
 
+export function getStudioVideoImageSourceError(options: StudioVideoModel, source: StudioVideoReferenceSource) {
+  if (options.family === 'happywan' && typeof source === 'string' && /^data:/i.test(source.trim())) {
+    const data = source.trim()
+    const header = /^data:image\/[a-z\d.+-]+;base64,/i.exec(data)
+    if (!header) return '请输入有效的 Base64 图片地址'
+    const base64 = data.slice(header[0].length)
+    if (!base64 || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return '请输入有效的 Base64 图片地址'
+    const bytes = base64.length / 4 * 3 - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0)
+    return bytes > 30 * 1024 * 1024 ? '单张图片不能超过 30 MB' : ''
+  }
+  return getStudioVideoReferenceSourceError('image', source)
+}
+
 export function getStudioVideoReferenceError(options: StudioVideoModel, kind: StudioVideoReferenceKind, count: number, source: StudioVideoReferenceSource) {
   const limit = options.referenceLimits[kind]
   const label = STUDIO_VIDEO_REFERENCE_TYPES[kind].label
   if (!limit) return `当前模型不支持参考${label}`
   if (count > limit) return `当前模型最多支持 ${limit} 个参考${label}`
-  const error = getStudioVideoReferenceSourceError(kind, source)
+  const error = kind === 'image' ? getStudioVideoImageSourceError(options, source) : getStudioVideoReferenceSourceError(kind, source)
   if (error) return error
   if (typeof source === 'string') {
     if (options.seedancePerRequest && !/^https:\/\//i.test(source.trim())) return '当前分组的素材链接必须使用 HTTPS'
@@ -114,6 +135,18 @@ export function getStudioVideoReferenceError(options: StudioVideoModel, kind: St
   if (options.referenceMode === 'motion' && kind === 'video' && (source.type === 'video/quicktime' || /\.mov$/i.test(source.name))) {
     return '动作参考视频须使用 MP4 或 WebM 格式'
   }
+  if (options.family === 'happywan' && kind === 'video') {
+    if (source.type === 'video/webm' || /\.webm$/i.test(source.name)) return 'HappyWan 参考视频须使用 MP4 或 MOV 格式'
+    if (source.size > 64 * 1024 * 1024) return '超过 64 MB 的视频请使用公网直链'
+  }
+  return ''
+}
+
+export function getHappyWanMediaError(taskType: HappyWanTaskType, references: StudioVideoReferences, ratio: string) {
+  if (references.video?.length) return ''
+  if (taskType === 'edit' || taskType === 'extend') return '视频编辑和视频延长需要添加参考视频'
+  if (ratio === 'adaptive') return '自适应画幅需要添加参考视频'
+  if (references.audio?.length && !references.image?.length) return '参考音频需要搭配参考图片或参考视频'
   return ''
 }
 
@@ -128,6 +161,7 @@ export interface StudioVideoInput {
   first?: StudioVideoReferenceSource
   last?: StudioVideoReferenceSource
   references?: StudioVideoReferences
+  happyWanTaskType?: HappyWanTaskType
 }
 
 export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAsset?: (file: File) => Promise<string>) {
@@ -139,16 +173,23 @@ export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAss
   const explicitFrame = omniImage ? undefined : first
   const references = input.references ?? (omniImage ? { image: [omniImage] } : {})
   const hasReferences = STUDIO_VIDEO_REFERENCE_KINDS.some((kind) => references[kind]?.length)
-  const prompt = formatStudioVideoPrompt(input.prompt, references, explicitFrame, last, options.referenceMode === 'first_frame')
+  const happyWan = options.family === 'happywan'
+  const taskType = input.happyWanTaskType ?? 'auto'
+  const prompt = formatStudioVideoPrompt(input.prompt, references, explicitFrame, last, options.referenceMode === 'first_frame', happyWan)
   if (!prompt) throw new Error('请输入视频提示词')
   if (hasReferences && explicitFrame) throw new Error('首尾帧和参考素材需要分开使用')
   if (last && (!options.last || !explicitFrame)) throw new Error('尾帧需与首帧配合使用，并选择支持首尾帧的模型')
   if (explicitFrame && !options.first) throw new Error('当前模型不支持首帧')
   const firstFrame = explicitFrame ?? (options.referenceMode === 'first_frame' ? references.image?.[0] : undefined)
   if (options.needsFirst && !firstFrame) throw new Error('当前模型需要添加首帧')
+  if (happyWan) {
+    if (!HAPPYWAN_TASK_TYPES.includes(taskType)) throw new Error('请选择 HappyWan 任务模式')
+    const error = getHappyWanMediaError(taskType, references, input.ratio)
+    if (error) throw new Error(error)
+  }
   for (const source of [explicitFrame, last]) {
     if (source === undefined) continue
-    const error = getStudioVideoReferenceSourceError('image', source)
+    const error = getStudioVideoImageSourceError(options, source)
     if (error) throw new Error(error)
   }
   for (const kind of STUDIO_VIDEO_REFERENCE_KINDS) {
@@ -189,6 +230,22 @@ export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAss
     for (const source of sources.slice(start)) {
       urls[kind].push(await toUrl(source))
     }
+  }
+
+  if (happyWan) {
+    const content = [
+      { type: 'text', text: prompt },
+      ...(firstUrl ? [{ type: 'image_url', role: 'first_frame', image_url: { url: firstUrl } }] : []),
+      ...(lastUrl ? [{ type: 'image_url', role: 'last_frame', image_url: { url: lastUrl } }] : []),
+      ...STUDIO_VIDEO_REFERENCE_KINDS.flatMap((kind) => {
+        const type = `${kind}_url`
+        return urls[kind].map((url) => ({ type, role: `reference_${kind}`, [type]: { url } }))
+      }),
+    ]
+    return JSON.stringify({
+      model: input.model, content, resolution: input.resolution, ratio: input.ratio, duration: input.seconds,
+      omni_reference_task_type: taskType, generate_audio: input.audio,
+    })
   }
 
   if (options.seedancePerRequest) {
@@ -237,6 +294,7 @@ export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAss
 
 interface VideoResponse {
   id?: string
+  task_id?: string
   model?: string
   status?: string
   progress?: number
@@ -244,6 +302,7 @@ interface VideoResponse {
   video_url?: string
   result_url?: string
   output?: { url?: string }[]
+  metadata?: { url?: string }
   code?: string
   message?: string
   error?: { code?: string; message?: string } | string
@@ -282,18 +341,22 @@ export async function createStudioVideo(key: string, input: StudioVideoInput, si
   })
   const response = await fetch('/v1/videos', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    headers: {
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/json',
+      ...(input.model.toLowerCase() === 'happywan' ? { 'Idempotency-Key': `happywan-${crypto.randomUUID()}` } : {}),
+    },
     body,
     signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]),
   })
   const payload = await response.json().catch(() => null) as VideoResponse | null
   const code = payload?.code || (typeof payload?.error === 'object' ? payload.error?.code : payload?.error)
-  const id = response.status === 409 && code === 'submission_unconfirmed' ? payload?.data?.task_id : response.ok ? payload?.id : undefined
+  const id = response.status === 409 && code === 'submission_unconfirmed' ? payload?.data?.task_id : response.ok ? payload?.id || payload?.task_id : undefined
   if (typeof id === 'string' && isStudioVideoTaskId(id.trim())) return id.trim()
   throw new StudioVideoHttpError(videoError(payload) || (response.ok ? '主站未返回视频任务 ID' : `视频提交失败（HTTP ${response.status}）`), response.status)
 }
 
-export async function queryStudioVideo(key: string, id: string, signal: AbortSignal) {
+export async function queryStudioVideo(key: string, id: string, signal: AbortSignal, model?: string) {
   const response = await fetch(`/v1/videos/${encodeURIComponent(id)}`, {
     headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
     signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
@@ -302,7 +365,9 @@ export async function queryStudioVideo(key: string, id: string, signal: AbortSig
   const payload = await response.json().catch(() => null) as VideoResponse | null
   if (!response.ok) throw new StudioVideoHttpError(videoError(payload) || `查询视频任务失败（HTTP ${response.status}）`, response.status)
   if (typeof payload?.status !== 'string') throw new Error('主站返回了无效的视频任务状态')
-  const directUrl = [payload.url, payload.video_url, payload.result_url, payload.output?.[0]?.url].find((url) => {
+  const directUrls = [payload.url, payload.video_url, payload.result_url, payload.output?.[0]?.url]
+  if ((model ?? payload.model)?.toLowerCase() === 'happywan') directUrls.unshift(payload.video_url, payload.metadata?.url)
+  const directUrl = directUrls.find((url) => {
     if (typeof url !== 'string') return false
     try {
       const parsed = new URL(url)

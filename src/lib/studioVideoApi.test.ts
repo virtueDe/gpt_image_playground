@@ -12,11 +12,88 @@ const videoUrl = 'https://storage.example/clip.mp4'
 const audioUrl = 'https://storage.example/beat.mp3'
 const upload = async (file: File) => `https://storage.example/${file.name}`
 const input = { model: 'kling-v4.0', prompt: '镜头推进', seconds: 5, ratio: '16:9', resolution: '720p', audio: true, first, last }
+const happyWanInput = { ...input, model: 'happywan', groupId: 70, first: undefined, last: undefined }
 const signal = new AbortController().signal
 
 afterEach(() => vi.restoreAllMocks())
 
 describe('Studio video', () => {
+  it('HappyWan 支持 4～45 秒及三档分辨率，提交标准文生视频请求', async () => {
+    const options = getStudioVideoModel('happywan', 70)
+    expect(options?.seconds).toEqual(Array.from({ length: 42 }, (_, i) => i + 4))
+    expect(options?.resolutions).toEqual(['480p', '720p', '1080p'])
+    expect(JSON.parse(await buildStudioVideoRequest({ ...happyWanInput, seconds: 45, resolution: '1080p' }))).toEqual({
+      model: 'happywan', content: [{ type: 'text', text: '镜头推进' }], resolution: '1080p', ratio: '16:9',
+      duration: 45, omni_reference_task_type: 'auto', generate_audio: true,
+    })
+    for (const seconds of [-1, 3, 4.5, 46]) {
+      await expect(buildStudioVideoRequest({ ...happyWanInput, seconds })).rejects.toThrow('时长、画幅和分辨率')
+    }
+    await expect(buildStudioVideoRequest({ ...happyWanInput, resolution: '4K' })).rejects.toThrow('时长、画幅和分辨率')
+    await expect(buildStudioVideoRequest({ ...happyWanInput, prompt: '影'.repeat(20_001) })).rejects.toThrow('20,000 字符')
+  })
+
+  it('HappyWan 单首帧和首尾帧分别使用独立角色，接受文件和 Base64 图片', async () => {
+    const dataUrl = 'data:image/png;base64,YWJj'
+    const request = { ...happyWanInput, seconds: 4, first: dataUrl }
+    expect(JSON.parse(await buildStudioVideoRequest(request)).content).toEqual([
+      { type: 'text', text: '镜头推进' },
+      { type: 'image_url', role: 'first_frame', image_url: { url: dataUrl } },
+    ])
+    expect(JSON.parse(await buildStudioVideoRequest({ ...request, last }, upload)).content[2]).toEqual({
+      type: 'image_url', role: 'last_frame', image_url: { url: lastUrl },
+    })
+    await expect(buildStudioVideoRequest({ ...happyWanInput, last })).rejects.toThrow('尾帧需与首帧配合')
+    await expect(buildStudioVideoRequest({ ...request, references: { video: [videoUrl] } })).rejects.toThrow('首尾帧和参考素材需要分开使用')
+  })
+
+  it('HappyWan 按各类素材保留顺序和原生引用，支持 50 图、10 视频和 10 音频', async () => {
+    const references = {
+      image: Array.from({ length: 50 }, (_, i) => `${firstUrl}?i=${i + 1}`),
+      video: Array.from({ length: 10 }, (_, i) => `${videoUrl}?i=${i + 1}`),
+      audio: Array.from({ length: 10 }, (_, i) => `${audioUrl}?i=${i + 1}`),
+    }
+    const request = { ...happyWanInput, prompt: '参考@图片50、＠视频10和@音频10', references, ratio: 'adaptive', happyWanTaskType: 'reference' as const }
+    const body = JSON.parse(await buildStudioVideoRequest(request))
+    expect(body.omni_reference_task_type).toBe('reference')
+    expect(body.ratio).toBe('adaptive')
+    expect(body.content).toEqual([
+      { type: 'text', text: '参考@图50、@视频10和@音频10' },
+      ...references.image.map((url) => ({ type: 'image_url', role: 'reference_image', image_url: { url } })),
+      ...references.video.map((url) => ({ type: 'video_url', role: 'reference_video', video_url: { url } })),
+      ...references.audio.map((url) => ({ type: 'audio_url', role: 'reference_audio', audio_url: { url } })),
+    ])
+    for (const kind of ['image', 'video', 'audio'] as const) {
+      await expect(buildStudioVideoRequest({ ...request, references: { ...references, [kind]: [...references[kind], references[kind][0]] } })).rejects.toThrow('当前模型最多支持')
+    }
+    expect(removeStudioVideoMention('@图50 和 @图49', 'image', 49)).toBe('@图49 和 ')
+  })
+
+  it.each(['edit', 'extend'] as const)('HappyWan %s 需要一段参考视频', async (happyWanTaskType) => {
+    const request = { ...happyWanInput, happyWanTaskType }
+    await expect(buildStudioVideoRequest(request)).rejects.toThrow('需要添加参考视频')
+    expect(JSON.parse(await buildStudioVideoRequest({ ...request, references: { video: [videoUrl] }, ratio: 'adaptive' }))).toMatchObject({
+      omni_reference_task_type: happyWanTaskType, content: [
+        { type: 'text', text: '镜头推进' }, { type: 'video_url', role: 'reference_video', video_url: { url: videoUrl } },
+      ],
+    })
+  })
+
+  it('HappyWan 校验自适应画幅、孤立参考音频和本地视频格式', async () => {
+    await expect(buildStudioVideoRequest({ ...happyWanInput, ratio: 'adaptive' })).rejects.toThrow('自适应画幅需要添加参考视频')
+    await expect(buildStudioVideoRequest({ ...happyWanInput, references: { audio: [audioUrl] } })).rejects.toThrow('参考音频需要搭配')
+    const webm = new File(['video'], 'clip.webm', { type: 'video/webm' })
+    await expect(buildStudioVideoRequest({ ...happyWanInput, references: { video: [webm] } }, upload)).rejects.toThrow('MP4 或 MOV')
+  })
+
+  it('HappyWan 保留 Duomi 创建响应的 id，查询采用持久成片地址', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ id: 'video_duomi', task_id: 'task_upstream' }))
+      .mockResolvedValueOnce(Response.json({ status: 'completed', url: 'https://storage.example/other.mp4', video_url: videoUrl }))
+    await expect(createStudioVideo('test-key', happyWanInput, signal)).resolves.toBe('video_duomi')
+    await expect(queryStudioVideo('test-key', 'video_duomi', signal, 'happywan')).resolves.toMatchObject({ directUrl: videoUrl })
+  })
+
   it('仅第 63 组使用 magi-2 的 1080p 按次请求', async () => {
     const request = { ...input, model: 'magi-2', groupId: 63, resolution: '1080p', first: undefined, last: undefined }
     expect(getStudioVideoModel('magi-2', 64)).toBeNull()

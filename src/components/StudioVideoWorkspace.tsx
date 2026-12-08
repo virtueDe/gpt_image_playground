@@ -3,8 +3,8 @@ import type { useStudioVideoConfig } from '../hooks/useStudioVideoConfig'
 import { useStudioVideoTasks } from '../hooks/useStudioVideoTasks'
 import { useTooltip } from '../hooks/useTooltip'
 import { saveFile } from '../lib/saveFile'
-import { getStudioVideoReferenceError, getStudioVideoSeconds, resolveStudioVideoModel } from '../lib/studioVideoApi'
-import { formatStudioVideoPrompt, getStudioVideoReferenceKind, getStudioVideoReferenceSourceError, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReference, type StudioVideoReferences, type StudioVideoReferenceSource } from '../lib/studioVideoReferences'
+import { getHappyWanMediaError, getStudioVideoImageSourceError, getStudioVideoReferenceError, getStudioVideoSeconds, HAPPYWAN_TASK_TYPES, resolveStudioVideoModel } from '../lib/studioVideoApi'
+import { formatStudioVideoPrompt, getStudioVideoReferenceKind, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReference, type StudioVideoReferences, type StudioVideoReferenceSource } from '../lib/studioVideoReferences'
 import { useStore } from '../store'
 import { TrashIcon } from './icons'
 import Select from './Select'
@@ -16,6 +16,12 @@ const FIELD = 'w-full rounded-lg border border-gray-200 bg-white px-2 text-sm te
 const SECONDARY = 'text-sm font-medium text-blue-600 hover:underline dark:text-blue-400'
 const SETTINGS_SCROLL = 'custom-scrollbar min-h-0 space-y-2 overflow-y-auto overscroll-contain p-2 sm:px-3'
 const STATUS_LABELS = { submitting: '正在提交', queued: '等待生成', running: '生成中', unknown: '正在确认任务状态', loading: '正在读取成片', completed: '已完成', failed: '生成失败', paused: '查询暂停' }
+const HAPPYWAN_TASK_LABELS = { auto: '自动', reference: '多模态参考', edit: '视频编辑', extend: '视频延长' }
+
+function getSourceLabel(source: StudioVideoReferenceSource) {
+  if (typeof source !== 'string') return source.name
+  return /^data:image\//i.test(source) ? 'Base64 图片' : source
+}
 
 function FrameUpload({ label, source, onChange }: { label: string; source?: StudioVideoReferenceSource; onChange: (source?: StudioVideoReferenceSource) => boolean }) {
   const [preview, setPreview] = useState('')
@@ -39,7 +45,7 @@ function FrameUpload({ label, source, onChange }: { label: string; source?: Stud
           {file && preview && <img src={preview} alt="" className="h-7 w-10 shrink-0 rounded object-cover" />}
           <span className="min-w-0">
             <span className="block text-sm font-medium">{label}</span>
-            <span className="block truncate text-xs text-gray-500">{typeof source === 'string' ? source : source?.name ?? '上传图片'}</span>
+            <span className="block truncate text-xs text-gray-500">{source ? getSourceLabel(source) : '上传图片'}</span>
           </span>
           <input type="file" aria-label={label} accept={STUDIO_VIDEO_REFERENCE_TYPES.image.accept} className="sr-only" onChange={(event) => {
             const next = event.currentTarget.files?.[0]
@@ -71,6 +77,7 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   const [ratioChoice, setRatio] = useState('16:9')
   const [resolutionChoice, setResolution] = useState<{ keyId: number; model: string; value: string }>()
   const [audio, setAudio] = useState(false)
+  const [happyWanTaskType, setHappyWanTaskType] = useState<typeof HAPPYWAN_TASK_TYPES[number]>('auto')
   const [first, setFirst] = useState<StudioVideoReferenceSource>()
   const [last, setLast] = useState<StudioVideoReferenceSource>()
   const [frameMode, setFrameMode] = useState(false)
@@ -80,13 +87,16 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   const syncButton = config.error && <button type="button" onClick={onSync} className={SECONDARY}>重新同步</button>
   if (!options || !key) return <div className={SETTINGS_SCROLL}>{modelPicker}{syncButton}</div>
 
+  const happyWan = options.family === 'happywan'
+  const videoRequired = happyWan && (happyWanTaskType === 'edit' || happyWanTaskType === 'extend')
   const referenceKinds = STUDIO_VIDEO_REFERENCE_KINDS.filter((kind) => options.referenceLimits[kind])
-  const usingReferences = referenceKinds.length > 0 && (!options.last || !frameMode)
+  const usingReferences = referenceKinds.length > 0 && (!options.last || !frameMode || videoRequired)
   const currentReferences: StudioVideoReferences = {}
   const items = usingReferences ? references.map(({ kind, source }) => {
     const sources = currentReferences[kind] ??= []
     const number = sources.push(source)
-    return { label: `@${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${number}`, name: typeof source === 'string' ? source : source.name, source, kind, number }
+    const label = happyWan && kind === 'image' ? '图' : STUDIO_VIDEO_REFERENCE_TYPES[kind].label
+    return { label: `@${label}${number}`, name: getSourceLabel(source), source, kind, number }
   }) : []
   let referenceError = ''
   for (const item of items) {
@@ -99,20 +109,22 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   const firstFrame = options.first && !usingReferences ? first : undefined
   const lastFrame = options.last && firstFrame ? last : undefined
   const mentions = usingReferences ? items : [
-    ...(firstFrame ? [{ label: '@首帧', name: typeof firstFrame === 'string' ? firstFrame : firstFrame.name }] : []),
-    ...(lastFrame ? [{ label: '@尾帧', name: typeof lastFrame === 'string' ? lastFrame : lastFrame.name }] : []),
+    ...(firstFrame ? [{ label: '@首帧', name: getSourceLabel(firstFrame) }] : []),
+    ...(lastFrame ? [{ label: '@尾帧', name: getSourceLabel(lastFrame) }] : []),
   ]
   const motion = options.referenceMode === 'motion'
   const firstReference = options.referenceMode === 'first_frame'
   const secondsOptions = getStudioVideoSeconds(options, items.length > 0)
   const seconds = secondsOptions.includes(secondsChoice) ? secondsChoice : (secondsOptions[0] ?? secondsChoice)
-  const ratios = options.family === 'omni' && seconds > 10 ? ['9:16'] : options.ratios
+  const ratios = options.family === 'omni' && seconds > 10 ? ['9:16'] : options.ratios.filter((value) =>
+    value !== 'adaptive' || !happyWan || currentReferences.video?.length,
+  )
   const ratio = ratios.includes(ratioChoice) ? ratioChoice : (ratios[0] ?? ratioChoice)
   const preferredResolution = resolutionChoice?.keyId === key.id && resolutionChoice.model === config.model
     ? resolutionChoice.value : options.resolutions[0] === '' ? '' : '720p'
   const resolution = options.resolutions.includes(preferredResolution) ? preferredResolution : options.resolutions[0]
   const updateFrame = (source: StudioVideoReferenceSource | undefined, setFrame: (source?: StudioVideoReferenceSource) => void) => {
-    const error = source === undefined ? '' : getStudioVideoReferenceSourceError('image', source)
+    const error = source === undefined ? '' : getStudioVideoImageSourceError(options, source)
     setMediaError(error)
     if (error) return false
     setFrame(source)
@@ -140,7 +152,8 @@ function VideoComposer({ config, submit, submitting, onSync }: {
     setMediaError(error)
   }
   const klingReferences = items.length > 0 && options.family === 'kling' && Boolean(options.referenceSeconds)
-  const cannotSubmit = !prompt.trim() || submitting || Boolean(referenceError)
+  const happyWanMediaError = happyWan ? getHappyWanMediaError(happyWanTaskType, currentReferences, ratio) : ''
+  const cannotSubmit = !prompt.trim() || submitting || Boolean(referenceError || happyWanMediaError)
     || (options.needsFirst && !firstFrame && !currentReferences.image?.length)
     || (motion && (!currentReferences.image?.length || !currentReferences.video?.length))
   const supportedReferences = referenceKinds.map((kind) => {
@@ -149,7 +162,8 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   }).join('、')
   const referenceHint = motion ? '添加一张角色图片和一段 2.5–13 秒的 MP4 或 WebM 动作视频'
     : firstReference ? `添加一张图片作为首帧${options.needsFirst ? '（必填）' : ''}`
-      : `当前模型支持${supportedReferences}`
+      : happyWan ? `${supportedReferences}。视频须为 2–45 秒的 MP4 或 MOV。${happyWanTaskType === 'extend' ? '时长为新增片段的秒数。' : ''}`
+        : `当前模型支持${supportedReferences}`
 
   return (
     <>
@@ -157,6 +171,17 @@ function VideoComposer({ config, submit, submitting, onSync }: {
         <div className="grid items-start gap-2 lg:grid-cols-[minmax(0,1fr)_auto]">
           {modelPicker}
           <div className="flex flex-wrap items-end gap-2">
+            {happyWan && <div role="group" aria-label="任务模式" className="w-24">
+              <span className="mb-0.5 block text-xs text-gray-500 dark:text-gray-400">任务模式</span>
+              <Select value={happyWanTaskType} options={HAPPYWAN_TASK_TYPES.map((value) => ({ value, label: HAPPYWAN_TASK_LABELS[value] }))}
+                onChange={(value) => {
+                  const taskType = HAPPYWAN_TASK_TYPES.find((item) => item === value)
+                  if (!taskType) return
+                  setHappyWanTaskType(taskType)
+                  if (taskType === 'edit' || taskType === 'extend') setFrameMode(false)
+                  setMediaError('')
+                }} className={`${FIELD} h-8`} menuInViewport />
+            </div>}
             {[
               ...(motion ? [] : [
                 { label: '时长', value: seconds, options: secondsOptions.map((value) => ({ value, label: `${value} 秒` })), change: (value: string | number) => setSeconds(Number(value)) },
@@ -173,7 +198,7 @@ function VideoComposer({ config, submit, submitting, onSync }: {
           </div>
         </div>
         {syncButton}
-        {options.last && <div role="group" aria-label="视频素材模式" className="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs font-medium dark:bg-white/[0.06]">
+        {options.last && !videoRequired && <div role="group" aria-label="视频素材模式" className="inline-flex rounded-lg bg-gray-100 p-0.5 text-xs font-medium dark:bg-white/[0.06]">
           {['参考素材', '首尾帧'].map((label, index) => (
             <button key={label} type="button" aria-pressed={frameMode === Boolean(index)} onClick={() => { setFrameMode(Boolean(index)); setMediaError('') }}
               className={`rounded-md px-2 py-1 ${frameMode === Boolean(index) ? 'bg-white text-blue-600 shadow-sm dark:bg-gray-800 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400'}`}>{label}</button>
@@ -216,15 +241,15 @@ function VideoComposer({ config, submit, submitting, onSync }: {
         event.preventDefault()
         if (cannotSubmit) return
         try {
-          formatStudioVideoPrompt(prompt, currentReferences, firstFrame, lastFrame, firstReference)
+          formatStudioVideoPrompt(prompt, currentReferences, firstFrame, lastFrame, firstReference, happyWan)
         } catch (error) {
           setMediaError(error instanceof Error ? error.message : String(error))
           return
         }
         setMediaError('')
-        submit(key, { model: config.model, groupId: key.groupId, prompt, seconds, ratio, resolution, audio: options.audio && (audio || klingReferences), first: firstFrame, last: lastFrame, references: currentReferences })
+        submit(key, { model: config.model, groupId: key.groupId, prompt, seconds, ratio, resolution, audio: options.audio && (audio || klingReferences), first: firstFrame, last: lastFrame, references: currentReferences, ...(happyWan ? { happyWanTaskType } : {}) })
       }}>
-        {(mediaError || referenceError) && <p role="alert" className="break-words text-sm text-red-500">{mediaError || referenceError}</p>}
+        {(mediaError || referenceError || happyWanMediaError) && <p role="alert" className="break-words text-sm text-red-500">{mediaError || referenceError || happyWanMediaError}</p>}
         <div className="flex items-end gap-2">
           <div className="min-w-0 flex-1">
             <VideoPromptInput value={prompt} onChange={(value) => { setPrompt(value); setMediaError('') }} mentions={mentions} className={`${FIELD} block min-h-9 max-h-[20dvh] resize-y py-1.5 supports-[field-sizing:content]:resize-none [field-sizing:content]`} />

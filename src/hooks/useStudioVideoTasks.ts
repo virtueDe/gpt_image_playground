@@ -86,7 +86,7 @@ export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boo
       const deadline = Date.now() + POLL_TIMEOUT
       let lastQueryError = ''
       while (!signal.aborted && Date.now() < deadline) {
-        const result = await queryStudioVideo(key, id, signal).catch((error: unknown) => {
+        const result = await queryStudioVideo(key, id, signal, task.model).catch((error: unknown) => {
           if (signal.aborted) throw error
           if (!(error instanceof TypeError) && !(error instanceof DOMException && error.name === 'TimeoutError') &&
             !(error instanceof StudioVideoHttpError && (error.status === 408 || error.status === 429 || error.status >= 500))) throw error
@@ -104,6 +104,11 @@ export function useStudioVideoTasks(keys: EligibleSub2APIStudioKey[], ready: boo
             return
           }
           if (result.status === 'completed') {
+            if (task.model.toLowerCase() === 'happywan' && result.directUrl) {
+              update(task.localId, { model, url: result.directUrl, status: 'completed', progress: 100 })
+              persistRecovery({ ...task, remoteId: id, model, outcome: 'completed' }, setStorageError)
+              return
+            }
             update(task.localId, { model, status: 'loading', progress: 100 })
             try {
               const blob = await loadStudioVideoContent(key, id, signal)

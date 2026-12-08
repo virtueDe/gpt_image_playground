@@ -66,7 +66,7 @@ export function getStudioAgentProfileId(keyId: number) {
 }
 
 function isVideoStudioGroup(group: Sub2APIStudioGroup) {
-  return group.allow_video_generation ?? /视频|可灵|kling|veo|omni|seedance|sendance|sdtj/i.test(`${group.platform} ${group.name}`)
+  return group.allow_video_generation ?? /视频|可灵|kling|veo|omni|seedance|sendance|sdtj|happywan/i.test(`${group.platform} ${group.name}`)
 }
 
 function studioProfileId(keyId: number) {
