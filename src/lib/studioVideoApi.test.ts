@@ -226,6 +226,7 @@ describe('Studio video', () => {
     { model: 'sd-2.0-mini', resolutions: ['480p', '720p'] },
     { model: 'sd-2.5', resolutions: ['480p', '720p', '1080p', '2160p'] },
     { model: 'sd-2.5-flash', resolutions: ['480p', '720p'] },
+    { model: 'sd-2.6-flash', resolutions: ['480p', '720p'] },
   ])('识别 $model 并按对应分辨率提交公开模型名', async ({ model, resolutions }) => {
     expect(getStudioVideoModel(model)?.resolutions).toEqual(resolutions)
     for (const resolution of resolutions) {
@@ -236,6 +237,21 @@ describe('Studio video', () => {
       await expect(buildStudioVideoRequest({ ...input, model, resolution: '2160p' }))
         .rejects.toThrow('请选择当前模型支持的时长、画幅和分辨率')
     }
+  })
+
+  it('Seedance 2.6 模型显示参考素材并使用视频接口协议', async () => {
+    const options = getStudioVideoModel('sd-2.6-flash')
+    expect(options).toMatchObject({
+      family: 'seedance', referenceLimits: { image: 9, video: 10, audio: Infinity },
+    })
+    const body = await buildStudioVideoRequest({
+      ...input, model: 'sd-2.6-flash', first: undefined, last: undefined,
+      references: { image: [firstUrl], video: [videoUrl], audio: [audioUrl] },
+    })
+    expect(JSON.parse(String(body))).toMatchObject({
+      model: 'sd-2.6-flash', duration: 5, ratio: '16:9', resolution: '720p', generate_audio: true,
+      referenceImages: [firstUrl], referenceVideos: [videoUrl], referenceAudios: [audioUrl],
+    })
   })
 
   it('第 63 组固定 720p，使用 v2 字段并限制为普通参考素材', async () => {

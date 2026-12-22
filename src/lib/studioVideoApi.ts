@@ -60,12 +60,12 @@ export function getStudioVideoModel(id: string, groupId?: number): StudioVideoMo
     ratios: ['16:9', '9:16'], resolutions: ['720p'], first: false, last: false, needsFirst: false, audio: false,
     referenceLimits: { image: 7 },
   }
-  const seedanceTier = /^sdtj-2\.[05]-(480p|720p|1080p|4k)$/.exec(model)?.[1]
+  const seedanceTier = /^sdtj-2\.[056]-(480p|720p|1080p|4k)$/.exec(model)?.[1]
   if ((model === 'seedance2.5' || model === 'magi-2') && groupId === SEEDANCE_PER_REQUEST_GROUP_ID) {
     return seedancePerRequestModel([model === 'magi-2' ? '1080p' : '720p'])
   }
-  const seedance480p720p = /^sd-(?:2\.0-(?:fast|mini)|2\.5-flash)$/.test(model)
-  if (seedanceTier || seedance480p720p || /^(?:seedance|sd-)2\.[05]$/.test(model)) return {
+  const seedance480p720p = /^sd-(?:2\.0-(?:fast|mini)|2\.[56]-flash)$/.test(model)
+  if (seedanceTier || seedance480p720p || /^(?:seedance|sd-)2\.[056]$/.test(model)) return {
     family: 'seedance' as const, seconds: Array.from({ length: 12 }, (_, i) => i + 4),
     ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '3:2', '2:3', '4:5', '5:4', '21:9', '9:21', 'adaptive'],
     resolutions: seedanceTier
