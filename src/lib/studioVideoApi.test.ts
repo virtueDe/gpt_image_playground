@@ -13,11 +13,93 @@ const audioUrl = 'https://storage.example/beat.mp3'
 const upload = async (file: File) => `https://storage.example/${file.name}`
 const input = { model: 'kling-v4.0', prompt: '镜头推进', seconds: 5, ratio: '16:9', resolution: '720p', audio: true, first, last }
 const happyWanInput = { ...input, model: 'happywan', groupId: 70, first: undefined, last: undefined }
+const museInput = { ...input, model: 'muse-video-2.0', groupId: 74, first: undefined, last: undefined }
 const signal = new AbortController().signal
 
 afterEach(() => vi.restoreAllMocks())
 
 describe('Studio video', () => {
+  it('Muse 仅支持两档分辨率、六种画幅和 4～30 整秒，文生视频不传素材和声音开关', async () => {
+    const ratios = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']
+    expect(getStudioVideoModel(museInput.model, 74)).toMatchObject({
+      seconds: Array.from({ length: 27 }, (_, i) => i + 4), resolutions: ['720p', '1080p'], ratios,
+      first: false, last: false, audio: false, referenceLimits: { image: 20, video: 5, audio: 5 },
+    })
+    for (const ratio of ratios) {
+      expect(JSON.parse(await buildStudioVideoRequest({ ...museInput, seconds: 4, ratio }))).toEqual({
+        model: 'muse-video-2.0', prompt: '镜头推进', duration: 4, aspect_ratio: ratio, resolution: '720p',
+      })
+    }
+    for (const invalid of [{ seconds: 3 }, { seconds: 4.5 }, { seconds: 31 }, { resolution: '480p' }, { resolution: '2160p' }, { ratio: 'adaptive' }]) {
+      await expect(buildStudioVideoRequest({ ...museInput, ...invalid })).rejects.toThrow('时长、画幅和分辨率')
+    }
+    await expect(buildStudioVideoRequest({ ...museInput, first })).rejects.toThrow('不支持首帧')
+    await expect(buildStudioVideoRequest({ ...museInput, last })).rejects.toThrow('尾帧')
+    await expect(buildStudioVideoRequest({ ...museInput, prompt: '影'.repeat(20_001) })).rejects.toThrow('20,000')
+  })
+
+  it('Muse 1080p 将本地图片、音频和视频链接提交为 media，保留公开模型名', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ url: firstUrl }))
+      .mockResolvedValueOnce(Response.json({ url: audioUrl }))
+      .mockResolvedValueOnce(Response.json({ id: 'video_muse' }))
+    await expect(createStudioVideo('test-key', {
+      ...museInput, resolution: '1080p', seconds: 30, ratio: '21:9',
+      references: { image: [first, lastUrl], video: [videoUrl], audio: [audio] },
+    }, signal)).resolves.toBe('video_muse')
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/v1/studio/video-assets', '/v1/studio/video-assets', '/v1/videos'])
+    expect(JSON.parse(String(fetch.mock.calls[2][1]?.body))).toEqual({
+      model: 'muse-video-2.0', prompt: '镜头推进', duration: 30, aspect_ratio: '21:9', resolution: '1080p',
+      media: [
+        { role: 'reference_image', url: firstUrl }, { role: 'reference_image', url: lastUrl },
+        { role: 'reference_video', url: videoUrl }, { role: 'reference_audio', url: audioUrl },
+      ],
+    })
+  })
+
+  it('Muse 根据画幅、分辨率和提示词长度校验素材合计数量及各类上限', async () => {
+    const references = { image: Array(20).fill(firstUrl), video: Array(5).fill(videoUrl), audio: Array(5).fill(audioUrl) }
+    const request = { ...museInput, references }
+    expect(JSON.parse(await buildStudioVideoRequest({ ...request, prompt: '影'.repeat(15_000) })).media).toHaveLength(30)
+    for (const change of [{ ratio: '4:3' }, { resolution: '1080p' }, { prompt: '影'.repeat(15_001) }]) {
+      await expect(buildStudioVideoRequest({ ...request, ...change })).rejects.toThrow('20 份')
+    }
+    for (const kind of ['image', 'video', 'audio'] as const) {
+      await expect(buildStudioVideoRequest({ ...request, references: { [kind]: [...references[kind], references[kind][0]] } })).rejects.toThrow('当前模型最多支持')
+    }
+  })
+
+  it('Muse 提交前拒绝不支持的链接、文件格式和超限文件', async () => {
+    const send = vi.fn(upload)
+    const tooLarge = new File(['audio'], 'long.wav', { type: 'audio/wav' })
+    Object.defineProperty(tooLarge, 'size', { value: 40 * 1024 * 1024 + 1 })
+    for (const references of [{ image: ['http://example.com/ref.png'] }, { image: ['https://example.com/ref.gif?v=1'] },
+      { video: ['https://example.com/ref.webm'] }, { audio: [tooLarge] }]) {
+      await expect(buildStudioVideoRequest({ ...museInput, resolution: '1080p', references }, send)).rejects.toThrow(/HTTPS|PNG|MP4|40 MB/)
+    }
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('Muse 在上传前检查本地视频单段和累计时长，混合链接时计入每段最短时长', async () => {
+    const durations = [3.9, 15, 16, 27, 4, 26]
+    const send = vi.fn(upload)
+    vi.stubGlobal('document', { createElement: () => {
+      const player = { duration: durations.shift(), onloadedmetadata: () => {} }
+      queueMicrotask(() => player.onloadedmetadata())
+      return player
+    } })
+    try {
+      const build = (videos: (File | string)[]) => buildStudioVideoRequest({ ...museInput, references: { image: [first], video: videos } }, send)
+      await expect(build([video])).rejects.toThrow('至少 4 秒')
+      await expect(build([video, video])).rejects.toThrow('总时长')
+      await expect(build([video, videoUrl])).rejects.toThrow('总时长')
+      expect(send).not.toHaveBeenCalled()
+      expect(JSON.parse(await build([video, video])).media).toHaveLength(3)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('HappyWan 支持 4～45 秒及三档分辨率，提交标准文生视频请求', async () => {
     const options = getStudioVideoModel('happywan', 70)
     expect(options?.seconds).toEqual(Array.from({ length: 42 }, (_, i) => i + 4))

@@ -96,10 +96,11 @@ export function VideoLinkInput({ label, onAdd }: { label: string; onAdd: (url: s
   </div>
 }
 
-export function VideoReferenceUpload({ items, hint, kinds, onAdd, onAddLink, onRemove }: {
+export function VideoReferenceUpload({ items, hint, kinds, accept, onAdd, onAddLink, onRemove }: {
   items: { label: string; name: string }[]
   hint: string
   kinds: StudioVideoReferenceKind[]
+  accept?: string
   onAdd: (files: File[]) => void
   onAddLink: (kind: StudioVideoReferenceKind, link: string) => boolean
   onRemove: (index: number) => void
@@ -116,7 +117,7 @@ export function VideoReferenceUpload({ items, hint, kinds, onAdd, onAddLink, onR
         <div className="flex items-center gap-2 font-medium text-blue-600 dark:text-blue-400">
           <label className="cursor-pointer rounded focus-within:outline focus-within:outline-2 focus-within:outline-blue-500">
             上传文件
-            <input type="file" aria-label="上传参考素材" aria-describedby={hintId} className="sr-only" accept={kinds.map((kind) => STUDIO_VIDEO_REFERENCE_TYPES[kind].accept).join(',')} multiple
+            <input type="file" aria-label="上传参考素材" aria-describedby={hintId} className="sr-only" accept={accept ?? kinds.map((kind) => STUDIO_VIDEO_REFERENCE_TYPES[kind].accept).join(',')} multiple
               onChange={(event) => {
                 onAdd(Array.from(event.currentTarget.files ?? []))
                 event.currentTarget.value = ''

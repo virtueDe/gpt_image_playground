@@ -14,7 +14,7 @@ export const HAPPYWAN_TASK_TYPES = ['auto', 'reference', 'edit', 'extend'] as co
 type HappyWanTaskType = typeof HAPPYWAN_TASK_TYPES[number]
 
 interface StudioVideoModel {
-  family: 'kling' | 'veo' | 'omni' | 'seedance' | 'happywan' | 'generic'
+  family: 'kling' | 'veo' | 'omni' | 'seedance' | 'happywan' | 'muse' | 'generic'
   seconds: number[]
   ratios: string[]
   resolutions: string[]
@@ -25,11 +25,17 @@ interface StudioVideoModel {
   referenceLimits: Partial<Record<StudioVideoReferenceKind, number>>
   referenceSeconds?: number[]
   referenceMode?: 'first_frame' | 'motion'
-  seedancePerRequest?: boolean
+  mediaArray?: boolean
 }
 
 export function getStudioVideoModel(id: string, groupId?: number): StudioVideoModel | null {
   const model = id.toLowerCase()
+  if (model === 'muse-video-2.0') return {
+    family: 'muse', seconds: Array.from({ length: 27 }, (_, i) => i + 4),
+    ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], resolutions: ['720p', '1080p'],
+    first: false, last: false, needsFirst: false, audio: false, mediaArray: true,
+    referenceLimits: { image: 20, video: 5, audio: 5 },
+  }
   if (model === 'happywan') return {
     family: 'happywan', seconds: Array.from({ length: 42 }, (_, i) => i + 4),
     ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'],
@@ -82,14 +88,14 @@ function seedancePerRequestModel(resolutions: string[]): StudioVideoModel {
     family: 'seedance', seconds: Array.from({ length: 27 }, (_, i) => i + 4),
     ratios: ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'], resolutions,
     first: false, last: false, needsFirst: false, audio: false,
-    referenceLimits: { image: 30, video: 10, audio: 10 }, seedancePerRequest: true,
+    referenceLimits: { image: 30, video: 10, audio: 10 }, mediaArray: true,
   }
 }
 
 export function resolveStudioVideoModel(id: string, groupId?: number): StudioVideoModel | null {
   if (!id.trim()) return null
   const known = getStudioVideoModel(id, groupId)
-  if (groupId === SEEDANCE_PER_REQUEST_GROUP_ID && !known?.seedancePerRequest) return seedancePerRequestModel(['', '720p', '1080p'])
+  if (groupId === SEEDANCE_PER_REQUEST_GROUP_ID && !known?.mediaArray) return seedancePerRequestModel(['', '720p', '1080p'])
   if (known || groupId == null) return known
   return {
     family: 'generic', seconds: [5], ratios: ['16:9', '9:16', '1:1'], resolutions: ['720p', '480p', '1080p', '2160p'],
@@ -121,15 +127,22 @@ export function getStudioVideoImageSourceError(options: StudioVideoModel, source
   return getStudioVideoReferenceSourceError('image', source)
 }
 
-export function getStudioVideoReferenceError(options: StudioVideoModel, kind: StudioVideoReferenceKind, count: number, source: StudioVideoReferenceSource) {
+export function getStudioVideoReferenceError(options: StudioVideoModel, kind: StudioVideoReferenceKind, count: number, source: StudioVideoReferenceSource, resolution: string) {
   const limit = options.referenceLimits[kind]
   const label = STUDIO_VIDEO_REFERENCE_TYPES[kind].label
   if (!limit) return `当前模型不支持参考${label}`
   if (count > limit) return `当前模型最多支持 ${limit} 个参考${label}`
   const error = kind === 'image' ? getStudioVideoImageSourceError(options, source) : getStudioVideoReferenceSourceError(kind, source)
   if (error) return error
+  if (options.family === 'muse') {
+    const path = typeof source === 'string' ? new URL(source.trim()).pathname : source.name
+    const type = typeof source === 'string' ? '' : source.type
+    if (kind === 'image' && (type === 'image/gif' || /\.gif$/i.test(path))) return 'Muse 参考图片须使用 PNG、JPG 或 WebP 格式'
+    if (kind === 'video' && resolution === '1080p' && (type === 'video/webm' || /\.webm$/i.test(path))) return 'Muse 1080p 参考视频须使用 MP4 或 MOV 格式'
+    if (typeof source !== 'string' && source.size > 40 * 1024 * 1024) return 'Muse 参考视频和音频每个文件不能超过 40 MB'
+  }
   if (typeof source === 'string') {
-    if (options.seedancePerRequest && !/^https:\/\//i.test(source.trim())) return '当前分组的素材链接必须使用 HTTPS'
+    if (options.mediaArray && !/^https:\/\//i.test(source.trim())) return '当前分组的素材链接必须使用 HTTPS'
     return ''
   }
   if (options.referenceMode === 'motion' && kind === 'video' && (source.type === 'video/quicktime' || /\.mov$/i.test(source.name))) {
@@ -140,6 +153,48 @@ export function getStudioVideoReferenceError(options: StudioVideoModel, kind: St
     if (source.size > 64 * 1024 * 1024) return '超过 64 MB 的视频请使用公网直链'
   }
   return ''
+}
+
+export function getMuseMediaRules(resolution: string, ratio: string, prompt: string, references: StudioVideoReferences) {
+  const length = Array.from(prompt.trim()).length
+  const limit = resolution === '720p' && ['16:9', '9:16', '1:1'].includes(ratio) && length <= 15_000 ? 30 : 20
+  const count = STUDIO_VIDEO_REFERENCE_KINDS.reduce((sum, kind) => sum + (references[kind]?.length ?? 0), 0)
+  const error = length > 20_000 ? '视频提示词不能超过 20,000 字符'
+    : count > limit ? `当前参数组合最多支持 ${limit} 份参考素材` : ''
+  return { limit, error }
+}
+
+// 公网直链由上游读取。提交前只读取本地视频的元数据，避免先上传不合规的素材。
+async function validateMuseVideos(sources: StudioVideoReferenceSource[]) {
+  let total = 0
+  for (const source of sources) {
+    if (typeof source === 'string') {
+      // 即使直链的实际时长未知，每段也至少要占用 4 秒。
+      total += 4
+      continue
+    }
+    const video = document.createElement('video')
+    const url = URL.createObjectURL(source)
+    try {
+      const duration = await new Promise<number>((resolve, reject) => {
+        const fail = () => reject(new Error(`无法读取「${source.name}」的时长，请检查文件或使用 HTTPS 直链`))
+        const timer = setTimeout(fail, 10_000)
+        video.onloadedmetadata = () => {
+          clearTimeout(timer)
+          if (Number.isFinite(video.duration)) resolve(video.duration)
+          else fail()
+        }
+        video.onerror = () => { clearTimeout(timer); fail() }
+        video.preload = 'metadata'
+        video.src = url
+      })
+      if (duration < 4) throw new Error('Muse 每段参考视频至少 4 秒')
+      total += duration
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  }
+  if (total > 30) throw new Error('Muse 参考视频总时长不能超过 30 秒')
 }
 
 export function getHappyWanMediaError(taskType: HappyWanTaskType, references: StudioVideoReferences, ratio: string) {
@@ -195,7 +250,7 @@ export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAss
   for (const kind of STUDIO_VIDEO_REFERENCE_KINDS) {
     const sources = references[kind] ?? []
     for (const source of sources) {
-      const error = getStudioVideoReferenceError(options, kind, sources.length, source)
+      const error = getStudioVideoReferenceError(options, kind, sources.length, source, input.resolution)
       if (error) throw new Error(error)
     }
   }
@@ -204,6 +259,11 @@ export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAss
     throw new Error('请选择当前模型支持的时长、画幅和分辨率')
   }
   if (options.family === 'omni' && input.seconds > 10 && input.ratio !== '9:16') throw new Error('超过 10 秒的 Omni 视频仅支持竖屏')
+  if (options.family === 'muse') {
+    const { error } = getMuseMediaRules(input.resolution, input.ratio, prompt, references)
+    if (error) throw new Error(error)
+    if (references.video?.length) await validateMuseVideos(references.video)
+  }
 
   const toUrl = (source: StudioVideoReferenceSource) => {
     if (typeof source === 'string') return source.trim()
@@ -248,7 +308,7 @@ export async function buildStudioVideoRequest(input: StudioVideoInput, uploadAss
     })
   }
 
-  if (options.seedancePerRequest) {
+  if (options.mediaArray) {
     const media = STUDIO_VIDEO_REFERENCE_KINDS.flatMap((kind) =>
       urls[kind].map((url) => ({ role: `reference_${kind}`, url })),
     )

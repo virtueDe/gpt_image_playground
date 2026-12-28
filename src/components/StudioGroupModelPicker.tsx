@@ -23,7 +23,7 @@ export default function StudioGroupModelPicker({ label, keys, keyId, model, mode
   const labelClass = `block text-xs text-gray-500 dark:text-gray-400 ${compact ? 'mb-0.5' : 'mb-1'}`
   return (
     <div className="space-y-1.5">
-      <div className={`grid ${compact ? 'grid-cols-[minmax(0,3fr)_minmax(0,2fr)] gap-2' : 'grid-cols-1 gap-3 sm:grid-cols-2'}`}>
+      <div className={`grid ${compact ? 'grid-cols-2 gap-2 sm:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : 'grid-cols-1 gap-3 sm:grid-cols-2'}`}>
         <div className="min-w-0" role="group" aria-label={`${label}分组`}>
           <span className={labelClass}>{label}分组</span>
           <Select value={keyId ?? '暂无可用分组'} onChange={(value) => selectKey(Number(value))}

@@ -3,7 +3,7 @@ import type { useStudioVideoConfig } from '../hooks/useStudioVideoConfig'
 import { useStudioVideoTasks } from '../hooks/useStudioVideoTasks'
 import { useTooltip } from '../hooks/useTooltip'
 import { saveFile } from '../lib/saveFile'
-import { getHappyWanMediaError, getStudioVideoImageSourceError, getStudioVideoReferenceError, getStudioVideoSeconds, HAPPYWAN_TASK_TYPES, resolveStudioVideoModel } from '../lib/studioVideoApi'
+import { getHappyWanMediaError, getMuseMediaRules, getStudioVideoImageSourceError, getStudioVideoReferenceError, getStudioVideoSeconds, HAPPYWAN_TASK_TYPES, resolveStudioVideoModel } from '../lib/studioVideoApi'
 import { formatStudioVideoPrompt, getStudioVideoReferenceKind, removeStudioVideoMention, STUDIO_VIDEO_REFERENCE_KINDS, STUDIO_VIDEO_REFERENCE_TYPES, type StudioVideoReference, type StudioVideoReferences, type StudioVideoReferenceSource } from '../lib/studioVideoReferences'
 import { useStore } from '../store'
 import { TrashIcon } from './icons'
@@ -88,6 +88,9 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   if (!options || !key) return <div className={SETTINGS_SCROLL}>{modelPicker}{syncButton}</div>
 
   const happyWan = options.family === 'happywan'
+  const preferredResolution = resolutionChoice?.keyId === key.id && resolutionChoice.model === config.model
+    ? resolutionChoice.value : options.resolutions[0] === '' ? '' : '720p'
+  const resolution = options.resolutions.includes(preferredResolution) ? preferredResolution : options.resolutions[0]
   const videoRequired = happyWan && (happyWanTaskType === 'edit' || happyWanTaskType === 'extend')
   const referenceKinds = STUDIO_VIDEO_REFERENCE_KINDS.filter((kind) => options.referenceLimits[kind])
   const usingReferences = referenceKinds.length > 0 && (!options.last || !frameMode || videoRequired)
@@ -100,7 +103,7 @@ function VideoComposer({ config, submit, submitting, onSync }: {
   }) : []
   let referenceError = ''
   for (const item of items) {
-    const error = getStudioVideoReferenceError(options, item.kind, item.number, item.source)
+    const error = getStudioVideoReferenceError(options, item.kind, item.number, item.source, resolution)
     if (error) {
       referenceError = `${item.label.slice(1)}：${error}`
       break
@@ -120,9 +123,8 @@ function VideoComposer({ config, submit, submitting, onSync }: {
     value !== 'adaptive' || !happyWan || currentReferences.video?.length,
   )
   const ratio = ratios.includes(ratioChoice) ? ratioChoice : (ratios[0] ?? ratioChoice)
-  const preferredResolution = resolutionChoice?.keyId === key.id && resolutionChoice.model === config.model
-    ? resolutionChoice.value : options.resolutions[0] === '' ? '' : '720p'
-  const resolution = options.resolutions.includes(preferredResolution) ? preferredResolution : options.resolutions[0]
+  const muse = options.family === 'muse' ? getMuseMediaRules(resolution, ratio, prompt, currentReferences) : undefined
+  if (muse?.error) referenceError ||= muse.error
   const updateFrame = (source: StudioVideoReferenceSource | undefined, setFrame: (source?: StudioVideoReferenceSource) => void) => {
     const error = source === undefined ? '' : getStudioVideoImageSourceError(options, source)
     setMediaError(error)
@@ -140,7 +142,7 @@ function VideoComposer({ config, submit, submitting, onSync }: {
         error ||= `${file.name}：请选择支持格式的图片、视频或音频文件`
         continue
       }
-      const fileError = getStudioVideoReferenceError(options, kind, counts[kind] + 1, file)
+      const fileError = getStudioVideoReferenceError(options, kind, counts[kind] + 1, file, resolution)
       if (fileError) {
         error ||= `${file.name}：${fileError}`
         continue
@@ -161,9 +163,10 @@ function VideoComposer({ config, submit, submitting, onSync }: {
     return `${STUDIO_VIDEO_REFERENCE_TYPES[kind].label}${Number.isFinite(limit) ? `（最多 ${limit} 个）` : ''}`
   }).join('、')
   const referenceHint = motion ? '添加一张角色图片和一段 2.5–13 秒的 MP4 或 WebM 动作视频'
-    : firstReference ? `添加一张图片作为首帧${options.needsFirst ? '（必填）' : ''}`
-      : happyWan ? `${supportedReferences}。视频须为 2–45 秒的 MP4 或 MOV。${happyWanTaskType === 'extend' ? '时长为新增片段的秒数。' : ''}`
-        : `当前模型支持${supportedReferences}`
+    : muse ? `参考图最多 20 张（PNG、JPG、WebP，每张 ≤ 20 MB），视频和音频各最多 5 段（每段 ≤ 40 MB），合计最多 ${muse.limit} 份。视频用 ${resolution === '1080p' ? 'MP4 或 MOV' : 'MP4、MOV 或 WebM'}，每段至少 4 秒，总时长不超过 30 秒。支持公网 HTTPS 直链。`
+      : firstReference ? `添加一张图片作为首帧${options.needsFirst ? '（必填）' : ''}`
+        : happyWan ? `${supportedReferences}。视频须为 2–45 秒的 MP4 或 MOV。${happyWanTaskType === 'extend' ? '时长为新增片段的秒数。' : ''}`
+          : `当前模型支持${supportedReferences}`
 
   return (
     <>
@@ -189,7 +192,7 @@ function VideoComposer({ config, submit, submitting, onSync }: {
               ]),
               { label: '分辨率', value: resolution, options: options.resolutions.map((value) => ({ value, label: value || '自动' })), change: (value: string | number) => setResolution({ keyId: key.id, model: config.model, value: String(value) }) },
             ].map((field) => (
-              <div key={field.label} role="group" aria-label={field.label} className="w-[4.75rem]">
+              <div key={field.label} role="group" aria-label={field.label} className={field.label === '分辨率' ? 'w-24' : 'w-[4.75rem]'}>
                 <span className="mb-0.5 block text-xs text-gray-500 dark:text-gray-400">{field.label}</span>
                 <Select value={field.value} options={field.options} onChange={field.change} disabled={field.options.length === 1} className={`${FIELD} h-8`} menuInViewport />
               </div>
@@ -206,8 +209,9 @@ function VideoComposer({ config, submit, submitting, onSync }: {
         </div>}
         {usingReferences ? (
           <VideoReferenceUpload items={items} hint={referenceHint} kinds={referenceKinds} onAdd={uploadReferences}
+            accept={muse ? `image/png,image/jpeg,image/webp,video/mp4,video/quicktime,.mp4,.mov,${resolution === '720p' ? 'video/webm,.webm,' : ''}${STUDIO_VIDEO_REFERENCE_TYPES.audio.accept}` : undefined}
             onAddLink={(kind, link) => {
-              const error = getStudioVideoReferenceError(options, kind, (currentReferences[kind]?.length ?? 0) + 1, link)
+              const error = getStudioVideoReferenceError(options, kind, (currentReferences[kind]?.length ?? 0) + 1, link, resolution)
               setMediaError(error)
               if (error) return false
               setReferences((current) => [...current, { kind, source: link }])
@@ -373,7 +377,7 @@ export default function StudioVideoWorkspace({ active, ready, privacyStartedAt, 
           ) : (
             <div className={`${SETTINGS_SCROLL} text-center`}>
               <h2 className="text-sm font-medium">暂无可用视频分组</h2>
-              <p className="text-sm text-gray-500">在主站创建绑定 Kling、Google Veo 或 Seedance 视频分组的 API Key，即可生成视频。</p>
+              <p className="text-sm text-gray-500">在主站创建绑定 Muse、Kling、Google Veo 等视频分组的 API Key，即可生成视频。</p>
               <div className="flex justify-center gap-4 pt-1">
                 <a href="/keys" target="_blank" rel="noreferrer" className={SECONDARY}>管理主站 API Key</a>
                 <button type="button" onClick={onSync} className={SECONDARY}>重新同步</button>
